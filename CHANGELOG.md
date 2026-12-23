@@ -10,3 +10,6 @@ mismas: una base de datos anterior sirve sin cambios.
 - El paquete se llama `sri-docs-ec-api` y tiene su propia versión, la que dice `GET /health`. Se instala
   con `pip install .`, sin extras. El comando sigue siendo `sri-docs-ec`.
 - Se dejan de versionar los datos de ejemplo que podían ser de alguien.
+- `GET /v1/utilidades/ruc/{identificacion}` dice `null`, y no `false`, en lo que el SRI no contesta: si es
+  contribuyente fantasma, si tiene transacciones inexistentes, si lleva contabilidad, si es agente de
+  retención o contribuyente especial.

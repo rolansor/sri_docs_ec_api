@@ -75,11 +75,12 @@ class Contribuyente:
     regimen: str | None  # GENERAL / RIMPE EMPRENDEDOR / RIMPE NEGOCIO POPULAR
     categoria: str | None
     actividad_principal: str | None
-    obligado_contabilidad: bool
-    agente_retencion: bool
-    contribuyente_especial: bool
-    fantasma: bool
-    transacciones_inexistentes: bool
+    # Lo que el SRI contesta con SI o NO. ``None``: la respuesta no lo trajo, y no es un «no».
+    obligado_contabilidad: bool | None
+    agente_retencion: bool | None
+    contribuyente_especial: bool | None
+    fantasma: bool | None
+    transacciones_inexistentes: bool | None
     fecha_inicio_actividades: str | None
     fecha_cese: str | None
     fecha_reinicio_actividades: str | None
@@ -110,15 +111,16 @@ class Contribuyente:
 
         ``agente_retencion`` no se incluye: el XML exige el número de resolución, que
         el SRI no devuelve aquí. ``dir_matriz`` sale del establecimiento matriz si se
-        consultaron los establecimientos.
+        consultaron los establecimientos. Lo que el SRI no dijo, no sale.
         """
         datos: dict[str, Any] = {
             "ruc": self.ruc,
             "razon_social": self.razon_social,
-            "obligado_contabilidad": self.obligado_contabilidad,
             "regimen_rimpe": self.regimen_rimpe,
             "regimen_general": (self.regimen or "").upper() == "GENERAL",
         }
+        if self.obligado_contabilidad is not None:
+            datos["obligado_contabilidad"] = self.obligado_contabilidad
         matriz = self.matriz
         if matriz:
             datos["nombre_comercial"] = matriz.nombre_comercial or None
@@ -132,8 +134,8 @@ class Contribuyente:
         return datos
 
 
-def _si(valor: Any) -> bool:
-    return str(valor or "").strip().upper() == "SI"
+def _si_no(valor: Any) -> bool | None:
+    return {"SI": True, "NO": False}.get(str(valor or "").strip().upper())
 
 
 def _texto(valor: Any) -> str | None:
@@ -151,11 +153,11 @@ def _contribuyente(datos: dict[str, Any], establecimientos: list[Establecimiento
         regimen=_texto(datos.get("regimen")),
         categoria=_texto(datos.get("categoria")),
         actividad_principal=_texto(datos.get("actividadEconomicaPrincipal")),
-        obligado_contabilidad=_si(datos.get("obligadoLlevarContabilidad")),
-        agente_retencion=_si(datos.get("agenteRetencion")),
-        contribuyente_especial=_si(datos.get("contribuyenteEspecial")),
-        fantasma=_si(datos.get("contribuyenteFantasma")),
-        transacciones_inexistentes=_si(datos.get("transaccionesInexistente")),
+        obligado_contabilidad=_si_no(datos.get("obligadoLlevarContabilidad")),
+        agente_retencion=_si_no(datos.get("agenteRetencion")),
+        contribuyente_especial=_si_no(datos.get("contribuyenteEspecial")),
+        fantasma=_si_no(datos.get("contribuyenteFantasma")),
+        transacciones_inexistentes=_si_no(datos.get("transaccionesInexistente")),
         fecha_inicio_actividades=_texto(fechas.get("fechaInicioActividades")),
         fecha_cese=_texto(fechas.get("fechaCese")),
         fecha_reinicio_actividades=_texto(fechas.get("fechaReinicioActividades")),
@@ -175,7 +177,7 @@ def _establecimiento(datos: dict[str, Any]) -> Establecimiento:
         direccion=_texto(datos.get("direccionCompleta")),
         estado=_texto(datos.get("estado")),
         tipo=_texto(datos.get("tipoEstablecimiento")),
-        matriz=_si(datos.get("matriz")),
+        matriz=_si_no(datos.get("matriz")) is True,
     )
 
 

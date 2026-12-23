@@ -65,7 +65,7 @@ y un comprobante de cada tipo listo para mandar
 
 **La librería es una copia.** Se escribe y se prueba en `sri_docs_ec`, otro repositorio del autor
 (todavía privado) donde la usan más programas; va aquí dentro para que esto funcione solo. Esta copia
-es de la confirmación `d1dba25` (2026-12-23). Si en su *fork* necesita corregirla, hágalo ahí mismo y
+es de la confirmación `d4ac498` (2026-12-23). Si en su *fork* necesita corregirla, hágalo ahí mismo y
 cuéntelo en un *issue*, para que el arreglo llegue también al original.
 
 ## Por qué es así

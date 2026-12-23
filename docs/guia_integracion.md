@@ -239,7 +239,7 @@ Limitados por IP (`SRI_DOCS_EC_LIMITE_PUBLICO_POR_MINUTO`); con token se cuentan
 | `POST /v1/lectura/xml/pdf` | RIDE en PDF de cualquier XML autorizado |
 | `GET /v1/utilidades/validar/{identificacion}` | Cédula / RUC / pasaporte válido y tipo sugerido |
 | `GET /v1/utilidades/clave-acceso/{clave}` | Descompone y valida la clave de acceso |
-| `GET /v1/utilidades/ruc/{ruc}?establecimientos=true` | Consulta **no oficial** en SRI en Línea: razón social, estado, régimen, obligaciones, representantes y establecimientos (404 si no existe, 422 si la identificación no es válida, 502 si el SRI no responde). Acepta cédula (se consulta como RUC +001) |
+| `GET /v1/utilidades/ruc/{ruc}?establecimientos=true` | Consulta **no oficial** en SRI en Línea: razón social, estado, régimen, obligaciones, representantes y establecimientos. Lo que el SRI no contesta sale `null`, que no es un «no» (404 si no existe, 422 si la identificación no es válida, 502 si el SRI no responde). Acepta cédula (se consulta como RUC +001) |
 | `GET /v1/catalogos`, `GET /v1/catalogos/{nombre}` | Tablas de la ficha técnica (IVA, formas de pago, retenciones...) |
 
 `GET /health` tampoco pide credenciales y no tiene límite: dice si el servicio y la base de
