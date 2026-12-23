@@ -1,0 +1,2943 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "sri-docs-ec API",
+    "description": "\n## ¿Qué es esto?\n\nUn servicio que **emite y consulta comprobantes electrónicos del SRI (Ecuador)**:\nfacturas, liquidaciones de compra, notas de crédito y débito, guías de remisión y\ncomprobantes de retención. Usted le manda los datos de la venta y el servicio se\nencarga del resto: arma el documento en el formato oficial, lo firma con su\ncertificado, lo envía al SRI, espera la autorización y le entrega el XML autorizado y\nel PDF (RIDE) para el cliente.\n\nEsta página es un catálogo de todo lo que el servicio sabe hacer, y permite probarlo\ndesde el navegador.\n\n## ¿Cómo se usa?\n\n1. **Pulse \"Autorizar\"** (arriba a la derecha) y escriba el usuario y la clave de la API\n   que le entregaron (`client_id` y `client_secret`). Marque todos los permisos y pulse\n   *Autorizar*. Sin este paso solo funcionan las operaciones públicas.\n2. **Registre su empresa** (sección *emisores*): RUC, razón social y dirección. Luego\n   suba su certificado de firma electrónica (el archivo `.p12`) con su clave.\n   Se guarda cifrado; solo hay que hacerlo una vez.\n3. **Emita** (sección *comprobantes*): mande los datos de la factura y recibirá el\n   estado. `AUTORIZADO` significa que el SRI la aceptó. Desde ahí puede descargar el\n   XML y el PDF y enviárselos por correo a su cliente.\n\nEn cada operación, pulse **\"Probar\"**, rellene los datos y pulse **\"Ejecutar\"**.\n\n## Permisos (lo que puede hacer cada usuario de la API)\n\n- `admin`: administrar empresas, certificados y avisos automáticos (webhooks).\n- `emitir`: emitir comprobantes y enviarlos por correo.\n- `consultar`: ver comprobantes, descargar XML/PDF y usar las utilidades.\n\n## Operaciones públicas (sin usuario ni clave, con un límite de uso por minuto)\n\nLeer un XML y verlo en limpio o como PDF, validar cédulas y RUC, descomponer claves de\nacceso, consultar un RUC en el SRI y ver las tablas oficiales (IVA, formas de pago...).\n\n*Dato técnico*: la autenticación es OAuth2 *client credentials* (`POST /oauth/token`\n→ `Authorization: Bearer <token>`) o la cabecera `X-API-Key: <client_id>.<client_secret>`.\n",
+    "license": {
+      "name": "MIT"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "salud"
+        ],
+        "summary": "¿Está funcionando el servicio?",
+        "description": "Comprueba la base de datos. Con `?sri=true` también intenta alcanzar los web services del SRI de ambos ambientes (tarda hasta 5 s por ambiente).",
+        "operationId": "salud_health_get",
+        "parameters": [
+          {
+            "name": "sri",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Comprobar también que los web services del SRI responden",
+              "default": false,
+              "title": "Sri"
+            },
+            "description": "Comprobar también que los web services del SRI responden"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaludSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/token": {
+      "post": {
+        "tags": [
+          "autenticación"
+        ],
+        "summary": "Entrar: obtener la llave temporal (token) con el usuario y la clave de la API",
+        "description": "Envíe `client_id` y `client_secret` como formulario (o en `Authorization: Basic`). `scope` opcional limita los permisos del token a un subconjunto de los del cliente.",
+        "operationId": "token_oauth_token_post",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_token_oauth_token_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/emisores": {
+      "get": {
+        "tags": [
+          "emisores"
+        ],
+        "summary": "Listar mis empresas emisoras",
+        "operationId": "listar_emisores_v1_emisores_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EmisorSalida"
+                  },
+                  "type": "array",
+                  "title": "Response Listar Emisores V1 Emisores Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "emisores"
+        ],
+        "summary": "Registrar (o actualizar) una empresa emisora",
+        "operationId": "crear_emisor_v1_emisores_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmisorEntrada"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmisorSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
+    "/v1/emisores/{ruc}": {
+      "get": {
+        "tags": [
+          "emisores"
+        ],
+        "summary": "Ver una empresa emisora",
+        "operationId": "obtener_emisor_v1_emisores__ruc__get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ruc",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ruc"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmisorSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/emisores/{ruc}/certificado": {
+      "put": {
+        "tags": [
+          "emisores"
+        ],
+        "summary": "Subir el certificado de firma (.p12) y su clave (se guardan cifrados)",
+        "operationId": "subir_certificado_v1_emisores__ruc__certificado_put",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ruc",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ruc"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_subir_certificado_v1_emisores__ruc__certificado_put"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificadoSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "emisores"
+        ],
+        "summary": "Ver el estado y la vigencia del certificado",
+        "operationId": "ver_certificado_v1_emisores__ruc__certificado_get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ruc",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ruc"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificadoSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/emisores/{ruc}/logo": {
+      "put": {
+        "tags": [
+          "emisores"
+        ],
+        "summary": "Logo para el RIDE (PNG/JPG, máx. 2 MB)",
+        "operationId": "subir_logo_v1_emisores__ruc__logo_put",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ruc",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ruc"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_subir_logo_v1_emisores__ruc__logo_put"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "emisores"
+        ],
+        "summary": "Quitar el logo (el RIDE volverá a mostrar el nombre en su lugar)",
+        "operationId": "quitar_logo_v1_emisores__ruc__logo_delete",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ruc",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ruc"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/emisores/{ruc}/correo": {
+      "put": {
+        "tags": [
+          "emisores"
+        ],
+        "summary": "Configurar el correo con el que se envían los comprobantes",
+        "operationId": "configurar_correo_v1_emisores__ruc__correo_put",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ruc",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ruc"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorreoEntrada"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/emisores/{ruc}/secuenciales": {
+      "get": {
+        "tags": [
+          "emisores"
+        ],
+        "summary": "Último secuencial por tipo y punto de emisión",
+        "operationId": "secuenciales_v1_emisores__ruc__secuenciales_get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ruc",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ruc"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SecuencialSalida"
+                  },
+                  "title": "Response Secuenciales V1 Emisores  Ruc  Secuenciales Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comprobantes": {
+      "post": {
+        "tags": [
+          "comprobantes"
+        ],
+        "summary": "Emitir un comprobante",
+        "description": "Genera la clave de acceso y el XML, lo valida contra el XSD, lo firma y, con `esperar=true`, lo envía al SRI y consulta la autorización. Responde el estado alcanzado: AUTORIZADO, ENVIADO (el worker sigue consultando), FIRMADO (SRI no disponible, se reintenta), DEVUELTO o NO_AUTORIZADO (con el detalle del error).",
+        "operationId": "emitir_v1_comprobantes_post",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComprobanteEntrada"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComprobanteSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "comprobantes"
+        ],
+        "summary": "Listar mis comprobantes (con filtros y páginas)",
+        "operationId": "listar_v1_comprobantes_get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "estado",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "AUTORIZADO, ENVIADO, FIRMADO, DEVUELTO, NO_AUTORIZADO",
+              "title": "Estado"
+            },
+            "description": "AUTORIZADO, ENVIADO, FIRMADO, DEVUELTO, NO_AUTORIZADO"
+          },
+          {
+            "name": "tipo",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "01, 03, 04, 05, 06, 07",
+              "title": "Tipo"
+            },
+            "description": "01, 03, 04, 05, 06, 07"
+          },
+          {
+            "name": "emisor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "RUC",
+              "title": "Emisor"
+            },
+            "description": "RUC"
+          },
+          {
+            "name": "desde",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Fecha de emisión mínima",
+              "title": "Desde"
+            },
+            "description": "Fecha de emisión mínima"
+          },
+          {
+            "name": "hasta",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Fecha de emisión máxima",
+              "title": "Hasta"
+            },
+            "description": "Fecha de emisión máxima"
+          },
+          {
+            "name": "pagina",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Pagina"
+            }
+          },
+          {
+            "name": "por_pagina",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Por Pagina"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListaComprobantes"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comprobantes/{clave}": {
+      "get": {
+        "tags": [
+          "comprobantes"
+        ],
+        "summary": "Ver el estado de un comprobante",
+        "operationId": "consultar_v1_comprobantes__clave__get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clave",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Clave"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComprobanteSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comprobantes/{clave}/xml": {
+      "get": {
+        "tags": [
+          "comprobantes"
+        ],
+        "summary": "Descargar el XML (autorizado, o firmado si el SRI aún no lo autorizó)",
+        "operationId": "xml_v1_comprobantes__clave__xml_get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clave",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Clave"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comprobantes/{clave}/pdf": {
+      "get": {
+        "tags": [
+          "comprobantes"
+        ],
+        "summary": "Descargar el PDF (RIDE) para entregar al cliente",
+        "operationId": "pdf_v1_comprobantes__clave__pdf_get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clave",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Clave"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comprobantes/{clave}/procesar": {
+      "post": {
+        "tags": [
+          "comprobantes"
+        ],
+        "summary": "Reintentar ahora el envío o la consulta de autorización",
+        "operationId": "procesar_v1_comprobantes__clave__procesar_post",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clave",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Clave"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComprobanteSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comprobantes/{clave}/reiniciar": {
+      "post": {
+        "tags": [
+          "comprobantes"
+        ],
+        "summary": "Tras un DEVUELTO o NO_AUTORIZADO: clave nueva, XML regenerado y firmado",
+        "description": "Úselo después de cambiar el certificado o el ambiente del emisor. Conserva el número y los datos guardados del comprobante y del emisor; solo cambia la clave de acceso y vuelve a firmar. Si el error está en los datos, emita un comprobante nuevo. Luego llame a /procesar o deje al worker.",
+        "operationId": "reiniciar_v1_comprobantes__clave__reiniciar_post",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clave",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Clave"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComprobanteSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/comprobantes/{clave}/correo": {
+      "post": {
+        "tags": [
+          "comprobantes"
+        ],
+        "summary": "Enviar el XML y el PDF al cliente por correo",
+        "operationId": "correo_v1_comprobantes__clave__correo_post",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clave",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Clave"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CorreoEnvioEntrada"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Entrada"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorreoEnvioSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/lectura/xml": {
+      "post": {
+        "tags": [
+          "lectura (público)"
+        ],
+        "summary": "XML → JSON tipado",
+        "operationId": "leer_v1_lectura_xml_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_leer_v1_lectura_xml_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LecturaSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
+    "/v1/lectura/xml/pdf": {
+      "post": {
+        "tags": [
+          "lectura (público)"
+        ],
+        "summary": "XML → RIDE en PDF",
+        "operationId": "ride_v1_lectura_xml_pdf_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_ride_v1_lectura_xml_pdf_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "application/pdf": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
+    "/v1/utilidades/validar/{identificacion}": {
+      "get": {
+        "tags": [
+          "utilidades (público)"
+        ],
+        "summary": "Validar cédula, RUC o pasaporte",
+        "operationId": "validar_v1_utilidades_validar__identificacion__get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "identificacion",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Identificacion"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Validar V1 Utilidades Validar  Identificacion  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/utilidades/ruc/{identificacion}": {
+      "get": {
+        "tags": [
+          "utilidades (público)"
+        ],
+        "summary": "Consultar un RUC (o cédula) en SRI en Línea",
+        "description": "Consulta **no oficial** a los endpoints públicos de SRI en Línea: razón social, estado, régimen, obligaciones y establecimientos. Una cédula se consulta como RUC de persona natural (+001). Puede dejar de funcionar si el SRI cambia su web; nunca interviene en la emisión. Las respuestas se cachean en el servidor.",
+        "operationId": "ruc_v1_utilidades_ruc__identificacion__get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "identificacion",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Identificacion"
+            }
+          },
+          {
+            "name": "establecimientos",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Incluir los establecimientos",
+              "default": true,
+              "title": "Establecimientos"
+            },
+            "description": "Incluir los establecimientos"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ruc V1 Utilidades Ruc  Identificacion  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/utilidades/clave-acceso/{clave}": {
+      "get": {
+        "tags": [
+          "utilidades (público)"
+        ],
+        "summary": "Descomponer y validar una clave de acceso",
+        "operationId": "clave_acceso_v1_utilidades_clave_acceso__clave__get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clave",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Clave"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Clave Acceso V1 Utilidades Clave Acceso  Clave  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalogos": {
+      "get": {
+        "tags": [
+          "utilidades (público)"
+        ],
+        "summary": "Catálogos disponibles",
+        "operationId": "catalogos_v1_catalogos_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "title": "Response Catalogos V1 Catalogos Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
+    "/v1/catalogos/{nombre}": {
+      "get": {
+        "tags": [
+          "utilidades (público)"
+        ],
+        "summary": "Una tabla de la ficha técnica del SRI",
+        "operationId": "catalogo_v1_catalogos__nombre__get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "nombre",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Nombre"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Catalogo V1 Catalogos  Nombre  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/webhooks": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Listar mis webhooks activos",
+        "operationId": "listar_v1_webhooks_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WebhookSalida"
+                  },
+                  "type": "array",
+                  "title": "Response Listar V1 Webhooks Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Registrar un aviso automático (webhook) a su sistema",
+        "description": "Se hace un POST JSON a la URL con las cabeceras `X-SriDocs-Evento`, `X-SriDocs-Entrega`, `X-SriDocs-Intento` y `X-SriDocs-Firma` (`sha256=<HMAC-SHA256 del cuerpo con el secreto>`). El secreto solo se devuelve en esta respuesta; se guarda cifrado. Si su servidor responde con error (4xx o 5xx) o no se puede conectar, el worker reintenta a los 1, 5, 30 y 120 minutos. Las redirecciones no se siguen.",
+        "operationId": "crear_v1_webhooks_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookEntrada"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSalida"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/{id_webhook}": {
+      "delete": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Dar de baja un webhook",
+        "description": "Deja de recibir avisos y desaparece del listado. Sus entregas anteriores se conservan y siguen consultables en `/v1/webhooks/{id}/entregas`.",
+        "operationId": "eliminar_v1_webhooks__id_webhook__delete",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id_webhook",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Id Webhook"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/webhooks/{id_webhook}/entregas": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Últimos 100 avisos enviados",
+        "operationId": "entregas_v1_webhooks__id_webhook__entregas_get",
+        "security": [
+          {
+            "OAuth2": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id_webhook",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Id Webhook"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EntregaSalida"
+                  },
+                  "title": "Response Entregas V1 Webhooks  Id Webhook  Entregas Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Body_leer_v1_lectura_xml_post": {
+        "properties": {
+          "archivo": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "binary",
+                "contentMediaType": "application/octet-stream"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archivo"
+          }
+        },
+        "type": "object",
+        "title": "Body_leer_v1_lectura_xml_post"
+      },
+      "Body_ride_v1_lectura_xml_pdf_post": {
+        "properties": {
+          "archivo": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "binary",
+                "contentMediaType": "application/octet-stream"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archivo"
+          }
+        },
+        "type": "object",
+        "title": "Body_ride_v1_lectura_xml_pdf_post"
+      },
+      "Body_subir_certificado_v1_emisores__ruc__certificado_put": {
+        "properties": {
+          "archivo": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "Archivo",
+            "description": "Archivo .p12 / .pfx"
+          },
+          "clave": {
+            "type": "string",
+            "title": "Clave",
+            "description": "Contraseña del certificado"
+          }
+        },
+        "type": "object",
+        "required": [
+          "archivo",
+          "clave"
+        ],
+        "title": "Body_subir_certificado_v1_emisores__ruc__certificado_put"
+      },
+      "Body_subir_logo_v1_emisores__ruc__logo_put": {
+        "properties": {
+          "archivo": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "Archivo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "archivo"
+        ],
+        "title": "Body_subir_logo_v1_emisores__ruc__logo_put"
+      },
+      "Body_token_oauth_token_post": {
+        "properties": {
+          "grant_type": {
+            "type": "string",
+            "title": "Grant Type",
+            "default": "client_credentials"
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "client_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Secret"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "Body_token_oauth_token_post"
+      },
+      "CertificadoSalida": {
+        "properties": {
+          "cargado": {
+            "type": "boolean",
+            "title": "Cargado",
+            "description": "True si el emisor tiene un .p12 guardado"
+          },
+          "resumen": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resumen",
+            "description": "Datos del certificado: titular, emisor (entidad certificadora), valido_desde, valido_hasta, dias_para_vencer, vigente. Nunca incluye la clave."
+          }
+        },
+        "type": "object",
+        "required": [
+          "cargado"
+        ],
+        "title": "CertificadoSalida"
+      },
+      "ComprobanteEntrada": {
+        "properties": {
+          "tipo": {
+            "$ref": "#/components/schemas/TipoComprobante"
+          },
+          "emisor": {
+            "type": "string",
+            "title": "Emisor",
+            "description": "RUC del emisor registrado"
+          },
+          "comprobante": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Comprobante",
+            "description": "Cuerpo del comprobante (sin 'emisor'); si falta 'secuencial' se asigna el siguiente"
+          },
+          "esperar": {
+            "type": "boolean",
+            "title": "Esperar",
+            "description": "True: envía al SRI y espera la autorización en línea. False: responde FIRMADO y el worker sigue",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "tipo",
+          "emisor",
+          "comprobante"
+        ],
+        "title": "ComprobanteEntrada",
+        "example": {
+          "comprobante": {
+            "comprador": {
+              "email": "juan@example.com",
+              "identificacion": "0900000001",
+              "razon_social": "JUAN PEREZ",
+              "tipo_identificacion": "05"
+            },
+            "detalles": [
+              {
+                "cantidad": 1,
+                "codigo_principal": "P001",
+                "descripcion": "PRODUCTO",
+                "impuestos": [
+                  {
+                    "base_imponible": "10.00",
+                    "codigo_porcentaje": "4"
+                  }
+                ],
+                "precio_unitario": "10.00"
+              }
+            ],
+            "establecimiento": "001",
+            "fecha_emision": "2026-10-17",
+            "punto_emision": "001"
+          },
+          "emisor": "0992345678001",
+          "esperar": true,
+          "tipo": "01"
+        }
+      },
+      "ComprobanteSalida": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "tipo": {
+            "type": "string",
+            "title": "Tipo",
+            "description": "Código del tipo de comprobante (01 factura, 04 nota de crédito...)"
+          },
+          "tipo_nombre": {
+            "type": "string",
+            "title": "Tipo Nombre"
+          },
+          "emisor": {
+            "type": "string",
+            "title": "Emisor",
+            "description": "RUC del emisor"
+          },
+          "numero": {
+            "type": "string",
+            "title": "Numero",
+            "description": "Establecimiento-punto de emisión-secuencial (001-001-000000001)"
+          },
+          "clave_acceso": {
+            "type": "string",
+            "title": "Clave Acceso",
+            "description": "49 dígitos; identifica el comprobante ante el SRI"
+          },
+          "estado": {
+            "type": "string",
+            "title": "Estado",
+            "description": "FIRMADO (pendiente de enviar) | ENVIADO (el SRI lo recibió y lo revisa) | AUTORIZADO | DEVUELTO (rechazado en recepción) | NO_AUTORIZADO (rechazado en autorización)"
+          },
+          "fecha_emision": {
+            "type": "string",
+            "format": "date",
+            "title": "Fecha Emision"
+          },
+          "receptor": {
+            "$ref": "#/components/schemas/ReceptorSalida"
+          },
+          "importe_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Importe Total",
+            "description": "Total con impuestos, como texto decimal"
+          },
+          "numero_autorizacion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numero Autorizacion",
+            "description": "Solo cuando está AUTORIZADO"
+          },
+          "fecha_autorizacion": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fecha Autorizacion",
+            "description": "Solo cuando está AUTORIZADO"
+          },
+          "mensajes": {
+            "items": {
+              "$ref": "#/components/schemas/MensajeSalida"
+            },
+            "type": "array",
+            "title": "Mensajes",
+            "description": "Mensajes del SRI (errores y advertencias)"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorSalida"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Último error clasificado, o null si no hubo"
+          },
+          "intentos_envio": {
+            "type": "integer",
+            "title": "Intentos Envio",
+            "description": "Veces que se envió al SRI"
+          },
+          "proximo_intento": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proximo Intento",
+            "description": "Cuándo volverá a intentarlo el worker (null: nada pendiente)"
+          },
+          "correo_enviado": {
+            "type": "boolean",
+            "title": "Correo Enviado",
+            "description": "True si ya se mandó al receptor por correo"
+          },
+          "creado": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Creado"
+          },
+          "actualizado": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Actualizado"
+          },
+          "enlaces": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Enlaces",
+            "description": "Rutas relativas: self, xml y pdf"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "tipo",
+          "tipo_nombre",
+          "emisor",
+          "numero",
+          "clave_acceso",
+          "estado",
+          "fecha_emision",
+          "receptor",
+          "importe_total",
+          "mensajes",
+          "error",
+          "intentos_envio",
+          "proximo_intento",
+          "correo_enviado",
+          "creado",
+          "actualizado",
+          "enlaces"
+        ],
+        "title": "ComprobanteSalida"
+      },
+      "CorreoEntrada": {
+        "properties": {
+          "transporte": {
+            "type": "string",
+            "enum": [
+              "smtp",
+              "brevo",
+              "memoria"
+            ],
+            "title": "Transporte"
+          },
+          "remitente": {
+            "type": "string",
+            "title": "Remitente",
+            "description": "'Nombre <correo>' o solo el correo"
+          },
+          "responder_a": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Responder A"
+          },
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host"
+          },
+          "puerto": {
+            "type": "integer",
+            "title": "Puerto",
+            "default": 587
+          },
+          "usuario": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usuario"
+          },
+          "clave": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clave"
+          },
+          "seguridad": {
+            "type": "string",
+            "enum": [
+              "starttls",
+              "ssl",
+              "ninguna"
+            ],
+            "title": "Seguridad",
+            "default": "starttls"
+          },
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "plantilla_asunto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plantilla Asunto"
+          },
+          "plantilla_cuerpo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plantilla Cuerpo"
+          },
+          "excluidos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Excluidos"
+          }
+        },
+        "type": "object",
+        "required": [
+          "transporte",
+          "remitente"
+        ],
+        "title": "CorreoEntrada",
+        "description": "Configuración de correo del emisor. ``memoria`` no envía nada (pruebas)."
+      },
+      "CorreoEnvioEntrada": {
+        "properties": {
+          "destinatarios": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destinatarios",
+            "description": "Por defecto, el correo del receptor del comprobante"
+          },
+          "cc": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cc"
+          },
+          "bcc": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Bcc"
+          }
+        },
+        "type": "object",
+        "title": "CorreoEnvioEntrada"
+      },
+      "CorreoEnvioSalida": {
+        "properties": {
+          "destinatarios": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Destinatarios"
+          },
+          "asunto": {
+            "type": "string",
+            "title": "Asunto"
+          },
+          "adjuntos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Adjuntos"
+          }
+        },
+        "type": "object",
+        "required": [
+          "destinatarios",
+          "asunto",
+          "adjuntos"
+        ],
+        "title": "CorreoEnvioSalida"
+      },
+      "EmisorEntrada": {
+        "properties": {
+          "ruc": {
+            "type": "string",
+            "title": "Ruc"
+          },
+          "razon_social": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Razon Social"
+          },
+          "nombre_comercial": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nombre Comercial"
+          },
+          "dir_matriz": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Dir Matriz"
+          },
+          "dir_establecimiento": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dir Establecimiento"
+          },
+          "contribuyente_especial": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 13,
+                "minLength": 3,
+                "pattern": "^[A-Za-z0-9]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contribuyente Especial"
+          },
+          "obligado_contabilidad": {
+            "type": "boolean",
+            "title": "Obligado Contabilidad",
+            "default": false
+          },
+          "agente_retencion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agente Retencion"
+          },
+          "regimen_rimpe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegimenRimpe"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gran_contribuyente": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gran Contribuyente"
+          },
+          "artesano_calificado": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artesano Calificado"
+          },
+          "regimen_general": {
+            "type": "boolean",
+            "title": "Regimen General",
+            "default": false
+          },
+          "ambiente": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pruebas",
+                  "produccion"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ambiente"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ruc",
+          "razon_social",
+          "dir_matriz"
+        ],
+        "title": "EmisorEntrada",
+        "description": "Datos tributarios del emisor (los del modelo de la librería) más el ambiente."
+      },
+      "EmisorSalida": {
+        "properties": {
+          "ruc": {
+            "type": "string",
+            "title": "Ruc"
+          },
+          "ambiente": {
+            "type": "string",
+            "enum": [
+              "pruebas",
+              "produccion"
+            ],
+            "title": "Ambiente",
+            "description": "Ambiente del SRI al que se envían sus comprobantes"
+          },
+          "datos": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Datos",
+            "description": "Datos tributarios tal como se registraron (razón social, dirección, obligado a contabilidad, leyendas...)"
+          },
+          "certificado": {
+            "$ref": "#/components/schemas/CertificadoSalida"
+          },
+          "logo": {
+            "type": "boolean",
+            "title": "Logo",
+            "description": "True si hay un logo cargado para el RIDE"
+          },
+          "correo_configurado": {
+            "type": "boolean",
+            "title": "Correo Configurado",
+            "description": "True si puede enviar comprobantes por correo"
+          },
+          "creado": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Creado"
+          },
+          "actualizado": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Actualizado"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ruc",
+          "ambiente",
+          "datos",
+          "certificado",
+          "logo",
+          "correo_configurado",
+          "creado",
+          "actualizado"
+        ],
+        "title": "EmisorSalida"
+      },
+      "EntregaSalida": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "comprobante_id": {
+            "type": "integer",
+            "title": "Comprobante Id"
+          },
+          "evento": {
+            "type": "string",
+            "title": "Evento",
+            "description": "Estado que disparó el aviso"
+          },
+          "estado_http": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estado Http",
+            "description": "Código HTTP que devolvió su servidor (null si no se pudo conectar)"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error",
+            "description": "Vacío si la entrega fue bien; si no, el motivo"
+          },
+          "intentos": {
+            "type": "integer",
+            "title": "Intentos",
+            "description": "Envíos hechos (máximo 5)"
+          },
+          "proximo_intento": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proximo Intento",
+            "description": "Cuándo volverá a intentarlo el worker (null: entregada o agotados los intentos)"
+          },
+          "creado": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Creado"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "comprobante_id",
+          "evento",
+          "estado_http",
+          "error",
+          "intentos",
+          "proximo_intento",
+          "creado"
+        ],
+        "title": "EntregaSalida"
+      },
+      "ErrorSalida": {
+        "properties": {
+          "categoria": {
+            "type": "string",
+            "title": "Categoria",
+            "description": "sri_caido | en_proceso | clave_en_proceso | clave_registrada | configuracion | rechazo | comprobante | desconocido"
+          },
+          "titulo": {
+            "type": "string",
+            "title": "Titulo",
+            "description": "Resumen en una frase"
+          },
+          "ayuda": {
+            "type": "string",
+            "title": "Ayuda",
+            "description": "Qué hacer"
+          },
+          "detalle": {
+            "type": "string",
+            "title": "Detalle",
+            "description": "Texto técnico original (mensajes del SRI incluidos)"
+          },
+          "reintentable": {
+            "type": "boolean",
+            "title": "Reintentable",
+            "description": "True si no hay nada que corregir: basta esperar o reintentar"
+          }
+        },
+        "type": "object",
+        "required": [
+          "categoria",
+          "titulo",
+          "ayuda",
+          "detalle",
+          "reintentable"
+        ],
+        "title": "ErrorSalida",
+        "description": "Último error del comprobante, clasificado para saber qué hacer."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "LecturaSalida": {
+        "properties": {
+          "tipo": {
+            "type": "string",
+            "title": "Tipo",
+            "description": "Código del tipo de comprobante"
+          },
+          "tipo_nombre": {
+            "type": "string",
+            "title": "Tipo Nombre"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Versión del esquema XML (p. ej. 2.1.0)"
+          },
+          "firmado": {
+            "type": "boolean",
+            "title": "Firmado",
+            "description": "True si el XML trae firma XAdES"
+          },
+          "autorizado": {
+            "type": "boolean",
+            "title": "Autorizado",
+            "description": "True si venía con autorización del SRI en estado AUTORIZADO"
+          },
+          "clave_acceso": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clave Acceso"
+          },
+          "autorizacion": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Autorizacion",
+            "description": "Bloque <autorizacion> si lo había: estado, número, fecha, ambiente, mensajes"
+          },
+          "comprobante": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Comprobante"
+          },
+          "rellenos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rellenos",
+            "description": "Campos de «comprobante» cuyo dato del XML no valía y se recortó, se vació o se cambió por un valor neutro (p. ej. detalles.0.cantidad). Vacía si no hubo ninguno"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tipo",
+          "tipo_nombre",
+          "version",
+          "firmado",
+          "autorizado",
+          "clave_acceso",
+          "autorizacion",
+          "comprobante"
+        ],
+        "title": "LecturaSalida"
+      },
+      "ListaComprobantes": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Comprobantes que cumplen el filtro (todas las páginas)"
+          },
+          "pagina": {
+            "type": "integer",
+            "title": "Pagina"
+          },
+          "por_pagina": {
+            "type": "integer",
+            "title": "Por Pagina"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComprobanteSalida"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "pagina",
+          "por_pagina",
+          "items"
+        ],
+        "title": "ListaComprobantes"
+      },
+      "MensajeSalida": {
+        "properties": {
+          "identificador": {
+            "type": "string",
+            "title": "Identificador"
+          },
+          "mensaje": {
+            "type": "string",
+            "title": "Mensaje"
+          },
+          "informacion_adicional": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Informacion Adicional"
+          },
+          "tipo": {
+            "type": "string",
+            "title": "Tipo",
+            "default": "ERROR"
+          }
+        },
+        "type": "object",
+        "required": [
+          "identificador",
+          "mensaje"
+        ],
+        "title": "MensajeSalida"
+      },
+      "ReceptorSalida": {
+        "properties": {
+          "identificacion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identificacion"
+          },
+          "nombre": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nombre"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "title": "ReceptorSalida"
+      },
+      "RegimenRimpe": {
+        "type": "string",
+        "enum": [
+          "emprendedor",
+          "negocio_popular"
+        ],
+        "title": "RegimenRimpe"
+      },
+      "SaludSalida": {
+        "properties": {
+          "estado": {
+            "type": "string",
+            "title": "Estado",
+            "description": "ok | degradado (la base de datos no responde)"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Versión de sri-docs-ec"
+          },
+          "base_datos": {
+            "type": "string",
+            "title": "Base Datos",
+            "description": "ok, o 'error: <tipo>'"
+          },
+          "sri": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sri",
+            "description": "Solo con ?sri=true: por ambiente, url, alcanzable y código HTTP (o error)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "estado",
+          "version",
+          "base_datos"
+        ],
+        "title": "SaludSalida"
+      },
+      "SecuencialSalida": {
+        "properties": {
+          "tipo": {
+            "type": "string",
+            "title": "Tipo"
+          },
+          "establecimiento": {
+            "type": "string",
+            "title": "Establecimiento"
+          },
+          "punto_emision": {
+            "type": "string",
+            "title": "Punto Emision"
+          },
+          "ultimo": {
+            "type": "integer",
+            "title": "Ultimo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tipo",
+          "establecimiento",
+          "punto_emision",
+          "ultimo"
+        ],
+        "title": "SecuencialSalida"
+      },
+      "TipoComprobante": {
+        "type": "string",
+        "enum": [
+          "01",
+          "03",
+          "04",
+          "05",
+          "06",
+          "07"
+        ],
+        "title": "TipoComprobante",
+        "description": "Código ``codDoc`` de la tabla 3. No existe el 02 electrónico (nota de venta)."
+      },
+      "TokenSalida": {
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "title": "Access Token",
+            "description": "JWT para `Authorization: Bearer <access_token>`"
+          },
+          "token_type": {
+            "type": "string",
+            "const": "bearer",
+            "title": "Token Type",
+            "default": "bearer"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In",
+            "description": "Segundos de vigencia del token"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "description": "Permisos concedidos, separados por espacio"
+          }
+        },
+        "type": "object",
+        "required": [
+          "access_token",
+          "expires_in",
+          "scope"
+        ],
+        "title": "TokenSalida"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "WebhookEntrada": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url",
+            "description": "URL pública (http o https) que recibirá un POST JSON. No se admiten direcciones de la red interna ni `localhost`."
+          },
+          "eventos": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "AUTORIZADO",
+                "NO_AUTORIZADO",
+                "DEVUELTO",
+                "ENVIADO"
+              ]
+            },
+            "type": "array",
+            "title": "Eventos",
+            "description": "Estados que disparan el aviso"
+          },
+          "secreto": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secreto",
+            "description": "Clave HMAC; si falta se genera y se devuelve una vez"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "WebhookEntrada"
+      },
+      "WebhookSalida": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "eventos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Eventos"
+          },
+          "activo": {
+            "type": "boolean",
+            "title": "Activo"
+          },
+          "creado": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Creado"
+          },
+          "secreto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secreto",
+            "description": "Solo se devuelve al crear"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "eventos",
+          "activo",
+          "creado"
+        ],
+        "title": "WebhookSalida"
+      }
+    },
+    "securitySchemes": {
+      "OAuth2": {
+        "type": "oauth2",
+        "flows": {
+          "clientCredentials": {
+            "scopes": {
+              "admin": "Administrar emisores, certificados y webhooks",
+              "emitir": "Emitir comprobantes y enviarlos por correo",
+              "consultar": "Consultar comprobantes y usar las utilidades"
+            },
+            "tokenUrl": "/oauth/token"
+          }
+        }
+      },
+      "APIKeyHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "salud",
+      "description": "¿Está funcionando el servicio? (y, si se pide, ¿responde el SRI?)"
+    },
+    {
+      "name": "autenticación",
+      "description": "Obtener la llave temporal (token) con el usuario y la clave de la API."
+    },
+    {
+      "name": "emisores",
+      "description": "Las empresas o personas que emiten comprobantes: datos del RUC, certificado de firma, logo y correo de envío."
+    },
+    {
+      "name": "comprobantes",
+      "description": "Emitir facturas y demás documentos, ver su estado, descargar el XML y el PDF, enviarlos por correo, reintentar."
+    },
+    {
+      "name": "webhooks",
+      "description": "Avisos automáticos a su sistema cuando un comprobante cambia de estado (por ejemplo, cuando el SRI lo autoriza)."
+    },
+    {
+      "name": "lectura (público)",
+      "description": "Suba cualquier XML de comprobante electrónico y obténgalo en limpio (JSON) o como PDF (RIDE)."
+    },
+    {
+      "name": "utilidades (público)",
+      "description": "Validar cédula/RUC, descomponer una clave de acceso, consultar un RUC en el SRI y ver las tablas oficiales."
+    }
+  ]
+}

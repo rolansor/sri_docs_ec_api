@@ -1,0 +1,63 @@
+# API + worker + PostgreSQL.
+#
+#   cp .env.example .env            # rellene SRI_DOCS_EC_MASTER_KEY y SRI_DOCS_EC_JWT_SECRET
+#   docker compose up -d --build
+#   docker compose exec api sri-docs-ec crear-cliente --nombre "Mi integración"
+#   abrir http://localhost:8000/docs
+#
+# Dentro de la red de compose la API llega a la base como `db`, por eso aquí se
+# sobreescribe SRI_DOCS_EC_DATABASE_URL (el .env apunta a localhost para correr
+# la API fuera de Docker contra este mismo PostgreSQL).
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sri}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sri}
+      POSTGRES_DB: ${POSTGRES_DB:-sri}
+    volumes:
+      - pg:/var/lib/postgresql/data
+    # Solo para esta computadora, para desarrollo (psql, la API fuera de Docker). En un
+    # servidor quite este bloque: la API y el worker llegan a `db` por la red interna.
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sri} -d ${POSTGRES_DB:-sri}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      SRI_DOCS_EC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-sri}:${POSTGRES_PASSWORD:-sri}@db:5432/${POSTGRES_DB:-sri}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build: .
+    env_file: .env
+    environment:
+      SRI_DOCS_EC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-sri}:${POSTGRES_PASSWORD:-sri}@db:5432/${POSTGRES_DB:-sri}
+    command: ["sri-docs-ec", "worker"]
+    # La imagen trae un HEALTHCHECK HTTP pensado para la API; el worker no sirve HTTP.
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+      # Espera a que la API haya migrado la base de datos (el candado de migraciones
+      # también lo cubre en PostgreSQL, pero así no compiten al arrancar).
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pg:

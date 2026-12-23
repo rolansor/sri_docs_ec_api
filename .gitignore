@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Secretos y certificados: nunca se versionan
+*.p12
+*.pfx
+*.pem
+*.key
+certificados/
+.env
+.env.*
+!.env.example
+
+# Datos locales
+*.sqlite3
+*.db
+/salida/
+
+# Editores y sistema
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

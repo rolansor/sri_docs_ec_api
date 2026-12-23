@@ -1,0 +1,140 @@
+{
+  "_comentario": "Un comprobante de ejemplo por tipo (clave: codDoc), listo para el campo comprobante de POST /v1/comprobantes. Cambie HOY por la fecha de emisión (AAAA-MM-DD). tests/test_ejemplos.py emite cada uno contra la API para que no queden desactualizados.",
+  "01": {
+    "establecimiento": "001",
+    "punto_emision": "001",
+    "fecha_emision": "HOY",
+    "comprador": {
+      "tipo_identificacion": "05",
+      "identificacion": "0900000001",
+      "razon_social": "JUAN PEREZ",
+      "direccion": "QUITO",
+      "email": "juan@example.com"
+    },
+    "detalles": [
+      {
+        "codigo_principal": "P001",
+        "descripcion": "PRODUCTO DE PRUEBA",
+        "cantidad": 2,
+        "precio_unitario": "10.50",
+        "impuestos": [{ "codigo_porcentaje": "4", "base_imponible": "21.00" }]
+      }
+    ],
+    "pagos": [{ "forma_pago": "01", "total": "24.15" }],
+    "info_adicional": [{ "nombre": "Observacion", "valor": "Ejemplo de sri-docs-ec" }]
+  },
+  "03": {
+    "establecimiento": "001",
+    "punto_emision": "001",
+    "fecha_emision": "HOY",
+    "proveedor": {
+      "tipo_identificacion": "05",
+      "identificacion": "0900000001",
+      "razon_social": "JUAN PEREZ",
+      "direccion": "QUITO"
+    },
+    "detalles": [
+      {
+        "codigo_principal": "S001",
+        "descripcion": "SERVICIO DE TRANSPORTE",
+        "cantidad": 1,
+        "precio_unitario": "100.00",
+        "impuestos": [{ "codigo_porcentaje": "4", "base_imponible": "100.00" }]
+      }
+    ],
+    "pagos": [{ "forma_pago": "20", "total": "115.00" }]
+  },
+  "04": {
+    "establecimiento": "001",
+    "punto_emision": "001",
+    "fecha_emision": "HOY",
+    "comprador": {
+      "tipo_identificacion": "05",
+      "identificacion": "0900000001",
+      "razon_social": "JUAN PEREZ",
+      "email": "juan@example.com"
+    },
+    "cod_doc_modificado": "01",
+    "num_doc_modificado": "001-001-000000001",
+    "fecha_emision_doc_sustento": "HOY",
+    "motivo": "DEVOLUCION DE MERCADERIA",
+    "detalles": [
+      {
+        "codigo_principal": "P001",
+        "descripcion": "PRODUCTO DE PRUEBA",
+        "cantidad": 1,
+        "precio_unitario": "10.50",
+        "impuestos": [{ "codigo_porcentaje": "4", "base_imponible": "10.50" }]
+      }
+    ]
+  },
+  "05": {
+    "establecimiento": "001",
+    "punto_emision": "001",
+    "fecha_emision": "HOY",
+    "comprador": {
+      "tipo_identificacion": "05",
+      "identificacion": "0900000001",
+      "razon_social": "JUAN PEREZ",
+      "email": "juan@example.com"
+    },
+    "cod_doc_modificado": "01",
+    "num_doc_modificado": "001-001-000000001",
+    "fecha_emision_doc_sustento": "HOY",
+    "motivos": [{ "razon": "INTERESES POR MORA", "valor": "5.00" }],
+    "impuestos": [{ "codigo_porcentaje": "4", "base_imponible": "5.00" }],
+    "pagos": [{ "forma_pago": "01", "total": "5.75" }]
+  },
+  "06": {
+    "establecimiento": "001",
+    "punto_emision": "001",
+    "fecha_emision": "HOY",
+    "dir_partida": "GUAYAQUIL - ECUADOR",
+    "transportista": {
+      "tipo_identificacion": "05",
+      "identificacion": "0900000001",
+      "razon_social": "TRANSPORTES PEREZ"
+    },
+    "placa": "GBA1234",
+    "fecha_ini_transporte": "HOY",
+    "fecha_fin_transporte": "HOY",
+    "destinatarios": [
+      {
+        "identificacion": "0900000001",
+        "razon_social": "JUAN PEREZ",
+        "direccion": "QUITO",
+        "motivo_traslado": "VENTA",
+        "cod_doc_sustento": "01",
+        "num_doc_sustento": "001-001-000000001",
+        "fecha_emision_doc_sustento": "HOY",
+        "detalles": [{ "codigo_principal": "P001", "descripcion": "PRODUCTO DE PRUEBA", "cantidad": 2 }]
+      }
+    ]
+  },
+  "07": {
+    "establecimiento": "001",
+    "punto_emision": "001",
+    "fecha_emision": "HOY",
+    "sujeto": {
+      "tipo_identificacion": "04",
+      "identificacion": "0992345678001",
+      "razon_social": "PROVEEDOR S.A.",
+      "email": "proveedor@example.com"
+    },
+    "docs_sustento": [
+      {
+        "cod_sustento": "01",
+        "cod_doc_sustento": "01",
+        "num_doc_sustento": "001-001-000000001",
+        "fecha_emision_doc_sustento": "HOY",
+        "total_sin_impuestos": "100.00",
+        "importe_total": "115.00",
+        "impuestos": [{ "codigo_porcentaje": "4", "base_imponible": "100.00" }],
+        "retenciones": [
+          { "impuesto": "1", "codigo_retencion": "312", "base_imponible": "100.00", "porcentaje": "1.75" }
+        ],
+        "pagos": [{ "forma_pago": "20", "total": "115.00" }]
+      }
+    ]
+  }
+}

@@ -1,0 +1,3 @@
+# Finales de línea LF siempre: un XML o un XSD con CRLF cambia de huella.
+* text=auto eol=lf
+*.ttf binary
