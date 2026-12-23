@@ -41,7 +41,5 @@ la ponga en producción debería empezar por aquí.
 
 - La librería va copiada dentro (`src/sri_docs_ec`). Cuando `sri_docs_ec` sea pública o esté en PyPI, se
   quita la copia y se pide como una dependencia más.
-- Al abrir el repositorio: activar en GitHub los avisos privados de seguridad, que es lo que pide
-  [SECURITY.md](../SECURITY.md).
 - Probarla contra el SRI en su ambiente de pruebas. Hasta hoy, la API entera solo se probó con el SRI
   simulado; la librería sí emitió facturas de prueba autorizadas (2026-10-17 y 2026-12-06).
