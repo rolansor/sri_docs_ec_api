@@ -1,8 +1,10 @@
 """OAuth2 client credentials, API keys y scopes."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
-from sri_docs_ec_api.auth import emitir_token
+from sri_docs_ec_api.auth import dependencias, emitir_token
 
 from .conftest import CLIENT_ID, CLIENT_SECRET
 
@@ -30,6 +32,57 @@ def test_credenciales_malas_y_basic(http, cliente_api):
     basic = base64.b64encode(f"{CLIENT_ID}:{CLIENT_SECRET}".encode()).decode()
     r = http.post("/oauth/token", headers={"Authorization": f"Basic {basic}"})
     assert r.status_code == 200
+
+
+def test_las_credenciales_malas_tienen_un_limite(app, http, cliente_api):
+    limitador = app.state.limitador_fallos
+    limitador.por_minuto = 3
+    limitador.reiniciar()
+    dependencias.olvidar_verificaciones()
+    buena = {"X-API-Key": f"{CLIENT_ID}.{CLIENT_SECRET}"}
+    # Acertar no gasta el cupo.
+    assert [http.post("/oauth/token", data=cliente_api).status_code for _ in range(5)] == [200] * 5
+    mala = {**cliente_api, "client_secret": "mala"}
+    assert http.post("/oauth/token", data=mala).status_code == 401
+    assert http.get("/v1/emisores", headers={"X-API-Key": f"{CLIENT_ID}.mala"}).status_code == 401
+    assert http.get("/v1/emisores", headers={"X-API-Key": "nadie.nada"}).status_code == 401
+    # El cuarto ya no se verifica, venga por donde venga.
+    r = http.post("/oauth/token", data=mala)
+    assert r.status_code == 429 and r.headers["Retry-After"] == "60"
+    assert http.get("/v1/emisores", headers={"X-API-Key": "otro.nada"}).status_code == 429
+    # A quien ya se había identificado no lo toca, aunque salga por la misma dirección.
+    assert http.get("/v1/emisores", headers=buena).status_code == 200
+
+
+def test_la_clave_buena_muchas_veces_a_la_vez(app, http, cliente_api, monkeypatch):
+    """Recién arrancada la API nadie está verificado, y no son intentos con credenciales malas."""
+    limitador = app.state.limitador_fallos
+    limitador.por_minuto = 2
+    limitador.reiniciar()
+    dependencias.olvidar_verificaciones()
+    verificadas = []
+    original = dependencias.verificar_secreto
+    monkeypatch.setattr(
+        dependencias, "verificar_secreto", lambda *a: verificadas.append(a) or original(*a)
+    )
+    buena = {"X-API-Key": f"{CLIENT_ID}.{CLIENT_SECRET}"}
+    with ThreadPoolExecutor(12) as hilos:
+        codigos = list(
+            hilos.map(lambda _: http.get("/v1/emisores", headers=buena).status_code, range(12))
+        )
+    assert codigos == [200] * 12 and len(verificadas) == 1
+
+
+def test_a_quien_la_esta_usando_no_se_le_vuelve_a_verificar(monkeypatch):
+    reloj = SimpleNamespace(momento=0.0, monotonic=lambda: reloj.momento)
+    monkeypatch.setattr(dependencias, "time", reloj)
+    dependencias._recordar("huella")
+    for _ in range(3):
+        reloj.momento += dependencias.VERIFICADOS_TTL - 1
+        assert dependencias._recordado("huella")
+    reloj.momento += dependencias.VERIFICADOS_TTL
+    assert not dependencias._recordado("huella")
+    dependencias.olvidar_verificaciones()
 
 
 def test_rutas_protegidas(http, cliente_api, token, token_lector):
@@ -67,8 +120,6 @@ def test_health_y_docs(http):
 
 
 def test_verificacion_de_secretos_con_cache_y_tiempo_constante(app, cliente_api, monkeypatch):
-    from sri_docs_ec_api.auth import dependencias
-
     llamadas = []
     original = dependencias.verificar_secreto
     monkeypatch.setattr(

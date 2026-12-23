@@ -30,6 +30,7 @@ from tests.sri_simulado import (
     respuesta_recepcion,
 )
 
+HACE_MUCHO = dt.datetime(2000, 1, 1)  # para lo programado: ya le toca
 CLAVE_P12 = "clave-prueba"
 CLIENT_ID = "cli_prueba"
 CLIENT_SECRET = "secreto-de-prueba-muy-largo"
@@ -59,6 +60,16 @@ def sin_internet(monkeypatch):
 @pytest.fixture(scope="session")
 def p12_prueba(tmp_path_factory) -> Path:
     """Un certificado RSA autofirmado, inventado para las pruebas."""
+    return _p12(tmp_path_factory, dias=364)
+
+
+@pytest.fixture(scope="session")
+def p12_vencido(tmp_path_factory) -> Path:
+    """Otro, que venció ayer."""
+    return _p12(tmp_path_factory, dias=-1)
+
+
+def _p12(tmp_path_factory, dias: int) -> Path:
     llave = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     nombre = x509.Name(
         [
@@ -67,15 +78,15 @@ def p12_prueba(tmp_path_factory) -> Path:
             x509.NameAttribute(NameOID.COMMON_NAME, "CERTIFICADO DE PRUEBA"),
         ]
     )
-    inicio = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
+    fin = dt.datetime.now(dt.UTC) + dt.timedelta(days=dias)
     certificado = (
         x509.CertificateBuilder()
         .subject_name(nombre)
         .issuer_name(nombre)
         .public_key(llave.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(inicio)
-        .not_valid_after(inicio + dt.timedelta(days=365))
+        .not_valid_before(fin - dt.timedelta(days=365))
+        .not_valid_after(fin)
         .sign(llave, hashes.SHA256())
     )
     ruta = tmp_path_factory.mktemp("firma") / "prueba.p12"
@@ -124,7 +135,7 @@ def autorizacion_de():
     return crear
 
 
-def _url_base_datos(tmp_path) -> str:
+def url_base_datos(tmp_path) -> str:
     """PostgreSQL real si ``SRI_DOCS_EC_TEST_DATABASE_URL`` está definida (CI, local); si no, SQLite."""
     url = os.environ.get("SRI_DOCS_EC_TEST_DATABASE_URL")
     if url:
@@ -142,12 +153,13 @@ def _url_base_datos(tmp_path) -> str:
 @pytest.fixture
 def config(tmp_path) -> Config:
     return Config(
-        database_url=_url_base_datos(tmp_path),
+        database_url=url_base_datos(tmp_path),
         master_key=Cifrador.generar_clave(),
         jwt_secret="jwt-secreto-de-prueba-con-mas-de-32-bytes",
         intervalo_autorizacion=0,
         reintentos_autorizacion=2,
         limite_publico_por_minuto=1000,
+        limite_fallos_por_minuto=1000,
         worker_intervalo=0,
     )
 
@@ -170,6 +182,20 @@ def app(config, entregas_webhook):
 def http(app):
     with TestClient(app) as cliente:
         yield cliente
+
+
+@pytest.fixture
+def cambiar(app):
+    """``cambiar(Fila, campo=valor)``: pone ese valor en todas las filas de esa tabla."""
+
+    def cambiar(modelo, **valores) -> None:
+        with app.state.sesiones() as sesion:
+            for fila in sesion.query(modelo):
+                for campo, valor in valores.items():
+                    setattr(fila, campo, valor)
+            sesion.commit()
+
+    return cambiar
 
 
 @pytest.fixture

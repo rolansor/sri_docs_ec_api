@@ -2,6 +2,7 @@
 
 import json
 
+from sri_docs_ec.sri.soap import TIMEOUT_CONEXION
 from sri_docs_ec_api.auth import Cifrador, verificar_secreto
 from sri_docs_ec_api.cli import main
 from sri_docs_ec_api.config import Config, cargar_dotenv
@@ -54,6 +55,12 @@ def test_config_desde_entorno(tmp_path):
     )
     assert config.token_minutos == 5 and config.cors_origenes == ["https://a.com", "https://b.com"]
     assert config.preparar().jwt_secret  # se genera uno temporal
+    assert config.destinos_internos == () and config.limite_fallos_por_minuto == 10
+    config = Config.desde_entorno({"SRI_DOCS_EC_DESTINOS_INTERNOS": "ERP, 10.0.0.5"})
+    assert config.destinos_internos == ("erp", "10.0.0.5")
+    # La reserva dura más de lo que puede tardar un envío con todas sus consultas.
+    peor = (TIMEOUT_CONEXION + config.timeout_sri) * (config.reintentos_autorizacion + 1)
+    assert config.reserva > peor + config.intervalo_autorizacion * config.reintentos_autorizacion
 
 
 def test_openapi(tmp_path, capsys):

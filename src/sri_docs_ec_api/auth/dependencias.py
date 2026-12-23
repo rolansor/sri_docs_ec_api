@@ -26,11 +26,15 @@ from .secretos import hash_secreto, verificar_secreto
 from .tokens import SCOPES_VALIDOS, ErrorToken, verificar_token
 
 # PBKDF2 con 390 000 iteraciones cuesta ~0,3 s de CPU: con X-API-Key en cada petición sería
-# un freno (y un DoS barato). Los aciertos se recuerdan un rato por su huella; los fallos no.
+# un freno (y un DoS barato). Los aciertos se recuerdan un rato por su huella; los fallos no, y
+# por eso tienen un límite por IP.
 VERIFICADOS_TTL = 300.0
 VERIFICADOS_MAX = 2048
 _verificados: dict[str, float] = {}
 _verificados_lock = threading.Lock()
+# Las mismas credenciales, muchas a la vez, se verifican una sola: las demás esperan su turno y ya
+# las encuentran verificadas. El turno sale de la huella; que dos distintas coincidan solo demora.
+_turnos = [threading.Lock() for _ in range(256)]
 _hash_ficticio: str | None = None
 
 
@@ -38,21 +42,21 @@ def _huella(client_id: str, secreto: str, almacenado: str) -> str:
     return hashlib.sha256(f"{client_id}\0{secreto}\0{almacenado}".encode()).hexdigest()
 
 
-def secreto_correcto(client_id: str, secreto: str, almacenado: str) -> bool:
-    """``verificar_secreto`` con caché de aciertos (se invalida sola al rotar el secreto)."""
-    huella = _huella(client_id, secreto, almacenado)
+def _recordado(huella: str) -> bool:
+    """Si se verificó hace poco. El plazo se renueva: a quien la está usando no se le repite."""
     ahora = time.monotonic()
     with _verificados_lock:
-        vence = _verificados.get(huella)
-        if vence is not None and vence > ahora:
-            return True
-    if not verificar_secreto(secreto, almacenado):
-        return False
+        vigente = _verificados.get(huella, 0.0) > ahora
+        if vigente:
+            _verificados[huella] = ahora + VERIFICADOS_TTL
+        return vigente
+
+
+def _recordar(huella: str) -> None:
     with _verificados_lock:
         if len(_verificados) >= VERIFICADOS_MAX:
             _verificados.clear()
-        _verificados[huella] = ahora + VERIFICADOS_TTL
-    return True
+        _verificados[huella] = time.monotonic() + VERIFICADOS_TTL
 
 
 def olvidar_verificaciones() -> None:
@@ -60,22 +64,38 @@ def olvidar_verificaciones() -> None:
         _verificados.clear()
 
 
-def autenticar_cliente(sesion: Session, client_id: str, secreto: str) -> Cliente | None:
+def autenticar_cliente(
+    sesion: Session, client_id: str, secreto: str, request: Request | None = None
+) -> Cliente | None:
     """Cliente activo cuyo secreto coincide, o ``None``.
 
     Si el ``client_id`` no existe se verifica igualmente contra un hash ficticio para que
     la respuesta tarde lo mismo: así no se pueden enumerar identificadores por tiempo.
+
+    Con ``request``, los fallos tienen un límite por IP (429). El intento se cuenta antes de
+    verificar, para que muchos a la vez no se cuelen, y se descuenta si las credenciales eran
+    buenas. A quien ya se verificó hace poco el límite no lo toca.
     """
     global _hash_ficticio
+    if _hash_ficticio is None:
+        _hash_ficticio = hash_secreto("ficticio")
     fila = sesion.scalar(select(Cliente).where(Cliente.client_id == client_id))
-    if fila is None:
-        if _hash_ficticio is None:
-            _hash_ficticio = hash_secreto("ficticio")
-        verificar_secreto(secreto, _hash_ficticio)
-        return None
-    if not fila.activo or not secreto_correcto(client_id, secreto, fila.secreto_hash):
-        return None
-    return fila
+    almacenado = fila.secreto_hash if fila is not None else _hash_ficticio
+    huella = _huella(client_id, secreto, almacenado)
+    limitador = request.app.state.limitador_fallos if request is not None else None
+    clave = _ip(request) if request is not None else ""
+    with _turnos[int(huella[:2], 16)]:
+        if fila is not None and fila.activo and _recordado(huella):
+            return fila
+        if limitador is not None and not limitador.permitir(clave):
+            raise _demasiadas("Demasiados intentos con credenciales incorrectas; espere un minuto.")
+        correcto = verificar_secreto(secreto, almacenado)
+        if fila is None or not fila.activo or not correcto:
+            return None
+        if limitador is not None:
+            limitador.devolver(clave)
+        _recordar(huella)
+        return fila
 
 
 DESCRIPCION_SCOPES = {
@@ -115,6 +135,14 @@ def _no_autorizado(detalle: str) -> HTTPException:
     )
 
 
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+def _demasiadas(detalle: str) -> HTTPException:
+    return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detalle, headers={"Retry-After": "60"})
+
+
 def cliente_opcional(
     request: Request,
     sesion: Session = Depends(obtener_sesion),
@@ -122,10 +150,19 @@ def cliente_opcional(
     api_key: str | None = Depends(esquema_api_key),
 ) -> ClienteAutenticado | None:
     """Cliente autenticado o ``None`` si no envió credenciales. Credenciales malas → 401."""
+    cliente = _identificar(request, sesion, cabecera_auth, api_key)
+    # Devuelve la conexión: lo que sigue puede tardar (el SRI, el correo) y no la necesita.
+    sesion.commit()
+    return cliente
+
+
+def _identificar(
+    request: Request, sesion: Session, cabecera_auth: str | None, api_key: str | None
+) -> ClienteAutenticado | None:
     config = request.app.state.config
     if api_key:
         client_id, _, secreto = api_key.partition(".")
-        fila = autenticar_cliente(sesion, client_id, secreto)
+        fila = autenticar_cliente(sesion, client_id, secreto, request)
         if fila is None:
             raise _no_autorizado("API key inválida.")
         return ClienteAutenticado(fila, fila.conjunto_scopes)
@@ -175,14 +212,7 @@ def limite_publico(
     request: Request, cliente: ClienteAutenticado | None = Depends(cliente_opcional)
 ) -> ClienteAutenticado | None:
     """Endpoints públicos: sin credenciales se limita por IP; con ellas, por cliente."""
-    limitador = request.app.state.limitador
-    clave = (
-        f"cli:{cliente.id}" if cliente else f"ip:{request.client.host if request.client else '?'}"
-    )
-    if not limitador.permitir(clave):
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "Demasiadas peticiones; espere un minuto o autentíquese.",
-            headers={"Retry-After": "60"},
-        )
+    clave = f"cli:{cliente.id}" if cliente else f"ip:{_ip(request)}"
+    if not request.app.state.limitador.permitir(clave):
+        raise _demasiadas("Demasiadas peticiones; espere un minuto o autentíquese.")
     return cliente

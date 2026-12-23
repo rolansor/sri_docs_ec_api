@@ -37,6 +37,11 @@ def test_ejemplos_se_emiten(http, token, emisor_registrado, tipo):
     assert r.status_code == 201, r.text
     cuerpo = r.json()
     assert cuerpo["tipo"] == tipo and cuerpo["estado"] == "FIRMADO" and cuerpo["clave_acceso"]
-    assert (
-        http.get(f"/v1/comprobantes/{cuerpo['clave_acceso']}/pdf", headers=token).status_code == 200
-    )
+    enlace = f"/v1/comprobantes/{cuerpo['clave_acceso']}"
+    assert http.get(f"{enlace}/pdf", headers=token).status_code == 200
+    # Se vuelve a armar igual, con lo guardado y con el cuerpo otra vez.
+    for otra_vez in ({}, {"comprobante": ejemplos()[tipo]}):
+        r = http.post(f"{enlace}/reiniciar", json=otra_vez, headers=token)
+        assert r.status_code == 200, r.text
+        nuevo = {**r.json(), "actualizado": None, "proximo_intento": None}
+        assert nuevo == {**cuerpo, "actualizado": None, "proximo_intento": None}

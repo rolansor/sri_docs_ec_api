@@ -1,13 +1,15 @@
 """Webhooks: POST JSON firmado con HMAC-SHA256 al cambiar el estado de un comprobante.
 
-Cabeceras: ``X-SriDocs-Evento`` (estado), ``X-SriDocs-Firma`` (``sha256=<hex>``
-del cuerpo con el secreto del webhook), ``X-SriDocs-Entrega`` (id) y
-``X-SriDocs-Intento`` (1 en el primer envío).
+Cabeceras: ``X-SriDocs-Evento``, ``X-SriDocs-Firma`` (``sha256=<hex>`` del cuerpo con el secreto
+del webhook), ``X-SriDocs-Entrega`` (id) y ``X-SriDocs-Intento`` (1 en el primer envío). El secreto
+se guarda cifrado con la clave maestra (Fernet), como el ``.p12``.
 
-El secreto se guarda cifrado con la clave maestra (Fernet), como el ``.p12``. Si el
-servidor del cliente responde 4xx o 5xx, o no se puede conectar, el worker reintenta la
-entrega con espera creciente (1, 5, 30 y 120 minutos; cinco intentos en total). Un 3xx
-cuenta como entregado: las redirecciones no se siguen.
+El aviso se **anota** en la misma transacción que el cambio de estado y se **entrega** después, sin
+ninguna abierta: no se pierde si el proceso muere, ni deja la base tomada mientras contesta el
+servidor del cliente. Quien lo entrega lo reserva antes, así que con varios workers sale una vez.
+
+Solo un 2xx es una entrega. Lo demás, también una redirección (que no se sigue), se reintenta a los
+1, 5, 30 y 120 minutos: cinco intentos en total.
 """
 
 from __future__ import annotations
@@ -17,26 +19,30 @@ import hashlib
 import hmac
 import json
 import logging
-import urllib.error
-import urllib.request
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterable
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session, sessionmaker
 
 from ..auth import Cifrador, ErrorCifrado
 from ..db import Comprobante as ComprobanteFila
 from ..db import EntregaWebhook, Webhook, ahora
-from ..redes import comprobar_destino_publico
 from .errores import ErrorServicio
 
 logger = logging.getLogger(__name__)
 
+#: Hace el POST de ``(url, cuerpo, cabeceras)`` y devuelve el código HTTP (``redes.enviar_http``).
 EnviarHTTP = Callable[[str, bytes, dict[str, str]], int]
 
 MAX_INTENTOS = 5
 # Espera tras el 1.º, 2.º, 3.º y 4.º fallo (segundos).
 ESPERAS = (60, 300, 1800, 7200)
+# Lo que dura la reserva de una entrega: más de lo que puede tardar un POST (segundos).
+RESERVA = 120
+# Cuántas entregas hace la API a la vez: que unos servidores lentos no la dejen sin hilos para
+# contestar. Las que no quepan las hace el worker.
+EN_LA_API = threading.BoundedSemaphore(8)
 # Todo token Fernet empieza así (versión 0x80 + marca de tiempo); distingue un secreto
 # cifrado de uno registrado en claro antes de la migración 0002.
 PREFIJO_FERNET = "gAAAA"
@@ -66,35 +72,9 @@ def secreto_en_claro(guardado: str, cifrador: Cifrador) -> str:
     return guardado
 
 
-class _SinRedirecciones(urllib.request.HTTPRedirectHandler):
-    """Una redirección podría llevar el POST firmado a la red interna: no se sigue."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-_abridor = urllib.request.build_opener(_SinRedirecciones)
-
-
-def enviar_http(url: str, cuerpo: bytes, cabeceras: dict[str, str], timeout: float = 10.0) -> int:
-    """POST a la URL del webhook. Devuelve el código HTTP (una redirección cuenta como 3xx).
-
-    Antes de conectar comprueba que el nombre resuelve a direcciones públicas
-    (:func:`comprobar_destino_publico`); si no, lanza ``ValueError`` y la entrega queda
-    registrada como fallida.
-    """
-    comprobar_destino_publico(url)
-    peticion = urllib.request.Request(url, data=cuerpo, method="POST", headers=cabeceras)
-    try:
-        with _abridor.open(peticion, timeout=timeout) as respuesta:  # noqa: S310
-            return int(respuesta.status)
-    except urllib.error.HTTPError as e:
-        return int(e.code)
-
-
 def cuerpo_evento(fila: ComprobanteFila, evento: str) -> dict:
     """Cuerpo JSON del aviso: el evento y un resumen del comprobante."""
-    autorizacion = fila.autorizacion or {}
+    autorizacion = fila.datos_autorizacion
     return {
         "evento": evento,
         "fecha": ahora().isoformat() + "Z",
@@ -102,6 +82,7 @@ def cuerpo_evento(fila: ComprobanteFila, evento: str) -> dict:
             "id": fila.id,
             "tipo": fila.tipo,
             "emisor": fila.emisor.ruc,
+            "ambiente": "produccion" if fila.ambiente == "2" else "pruebas",
             "numero": fila.numero,
             "clave_acceso": fila.clave_acceso,
             "estado": fila.estado,
@@ -113,121 +94,124 @@ def cuerpo_evento(fila: ComprobanteFila, evento: str) -> dict:
     }
 
 
-def _programar_reintento(entrega: EntregaWebhook) -> None:
-    if entrega.intentos < MAX_INTENTOS:
-        espera = ESPERAS[min(entrega.intentos, len(ESPERAS)) - 1]
-        entrega.proximo_intento = ahora() + dt.timedelta(seconds=espera)
-    else:
-        entrega.proximo_intento = None
+def anotar(sesion: Session, fila: ComprobanteFila, evento: str) -> list[int]:
+    """Anota el aviso para cada webhook activo del cliente que escucha ``evento``.
 
-
-def _entregar(
-    entrega: EntregaWebhook,
-    url: str,
-    secreto: str,
-    cuerpo: bytes,
-    enviar: EnviarHTTP,
-) -> None:
-    """Un intento de entrega; deja estado, error y, si falló, el próximo intento."""
-    cabeceras = {
-        "Content-Type": "application/json",
-        "User-Agent": "sri-docs-ec",
-        "X-SriDocs-Evento": entrega.evento,
-        "X-SriDocs-Firma": firmar_cuerpo(secreto, cuerpo),
-        "X-SriDocs-Entrega": str(entrega.id),
-        "X-SriDocs-Intento": str(entrega.intentos),
-    }
-    try:
-        entrega.estado_http = enviar(url, cuerpo, cabeceras)
-        entrega.error = f"HTTP {entrega.estado_http}" if entrega.estado_http >= 400 else ""
-    except Exception as e:  # noqa: BLE001 (cualquier fallo de red queda anotado)
-        entrega.estado_http = None
-        entrega.error = f"{type(e).__name__}: {e}"
-    if entrega.error:
-        logger.warning("Webhook %s (intento %d) falló: %s", url, entrega.intentos, entrega.error)
-        _programar_reintento(entrega)
-    else:
-        entrega.proximo_intento = None
-
-
-def notificar(
-    sesion: Session,
-    fila: ComprobanteFila,
-    evento: str,
-    enviar: EnviarHTTP | None = None,
-    cifrador: Cifrador | None = None,
-) -> list[EntregaWebhook]:
-    """Envía el evento a los webhooks activos del cliente que lo escuchan y registra cada entrega.
-
-    Las entregas se registran y confirman en la base **antes** de salir a la red, y el
-    resultado se guarda después: así ninguna transacción (ni conexión del pool) queda
-    abierta durante los POST, que pueden tardar hasta ``timeout`` segundos cada uno.
+    No confirma: va en la misma transacción que el cambio de estado. Devuelve las entregas.
     """
-    enviar = enviar or enviar_http
-    cifrador = cifrador or Cifrador(None)
     webhooks = sesion.scalars(
         select(Webhook).where(Webhook.cliente_id == fila.cliente_id, Webhook.activo.is_(True))
     )
-    cuerpo = json.dumps(cuerpo_evento(fila, evento), ensure_ascii=False).encode("utf-8")
-    pendientes: list[tuple[EntregaWebhook, str, str]] = []
-    for wh in webhooks:
-        if evento not in wh.conjunto_eventos:
-            continue
-        entrega = EntregaWebhook(webhook_id=wh.id, comprobante_id=fila.id, evento=evento)
-        sesion.add(entrega)
-        pendientes.append((entrega, wh.url, wh.secreto))
-    if not pendientes:
-        return []
-    sesion.commit()  # ids asignados; nada queda abierto mientras se habla con el exterior
-    for entrega, url, guardado in pendientes:
-        try:
-            secreto = secreto_en_claro(guardado, cifrador)
-        except ErrorCifrado as e:  # sin clave maestra o rotada: se reintentará más tarde
-            entrega.error = str(e)
-            _programar_reintento(entrega)
-            continue
-        _entregar(entrega, url, secreto, cuerpo, enviar)
-    sesion.commit()
-    return [entrega for entrega, _, _ in pendientes]
-
-
-def reintentar_pendientes(
-    sesion: Session,
-    cifrador: Cifrador,
-    enviar: EnviarHTTP | None = None,
-    limite: int = 50,
-) -> int:
-    """Una pasada del worker sobre las entregas fallidas cuyo ``proximo_intento`` venció."""
-    enviar = enviar or enviar_http
-    entregas = list(
-        sesion.scalars(
-            select(EntregaWebhook)
-            .where(EntregaWebhook.proximo_intento.is_not(None))
-            .where(EntregaWebhook.proximo_intento <= ahora())
-            .order_by(EntregaWebhook.proximo_intento)
-            .limit(limite)
+    entregas = [
+        EntregaWebhook(
+            webhook_id=w.id, comprobante_id=fila.id, evento=evento, proximo_intento=ahora()
         )
+        for w in webhooks
+        if evento in w.conjunto_eventos
+    ]
+    sesion.add_all(entregas)
+    sesion.flush()
+    return [e.id for e in entregas]
+
+
+def entregar(
+    sesiones: sessionmaker[Session], ids: Iterable[int], cifrador: Cifrador, enviar: EnviarHTTP
+) -> None:
+    """Entrega lo recién anotado. La API la llama después de responder, con una sesión aparte."""
+    if not EN_LA_API.acquire(blocking=False):
+        return
+    try:
+        with sesiones() as sesion:
+            for entrega_id in ids:
+                entrega = sesion.get(EntregaWebhook, entrega_id)
+                if entrega is not None:
+                    _entregar(sesion, entrega, cifrador, enviar)
+    except Exception:  # noqa: BLE001 (lo que quede lo entrega el worker)
+        logger.exception("No se pudieron entregar los avisos")
+    finally:
+        EN_LA_API.release()
+
+
+def entregar_pendientes(
+    sesion: Session, cifrador: Cifrador, enviar: EnviarHTTP, limite: int = 50
+) -> int:
+    """Una pasada del worker sobre las entregas a las que ya les toca. Devuelve cuántas intentó.
+
+    Si un servidor falla, sus demás avisos esperan a la pasada siguiente: uno que no contesta no
+    retrasa los de los otros.
+    """
+    caidos: set[int] = set()
+    for hechas in range(limite):
+        entrega = sesion.scalar(
+            select(EntregaWebhook)
+            .where(
+                EntregaWebhook.proximo_intento <= ahora(), EntregaWebhook.webhook_id.not_in(caidos)
+            )
+            .order_by(EntregaWebhook.proximo_intento, EntregaWebhook.id)
+            .limit(1)
+        )
+        if entrega is None:
+            return hechas
+        if not _entregar(sesion, entrega, cifrador, enviar):
+            caidos.add(entrega.webhook_id)
+    return limite
+
+
+def _reservar(sesion: Session, entrega: EntregaWebhook) -> bool:
+    """Cuenta el intento y aplaza la entrega, si nadie lo hizo antes: así la toma uno solo."""
+    momento = ahora()
+    tomada = sesion.execute(
+        update(EntregaWebhook)
+        .where(EntregaWebhook.id == entrega.id, EntregaWebhook.proximo_intento <= momento)
+        .values(
+            intentos=EntregaWebhook.intentos + 1,
+            proximo_intento=momento + dt.timedelta(seconds=RESERVA),
+        )
+        .execution_options(synchronize_session=False)
     )
-    if not entregas:
-        return 0
-    trabajos: list[tuple[EntregaWebhook, str, str, bytes]] = []
-    for entrega in entregas:
-        webhook = sesion.get(Webhook, entrega.webhook_id)
-        fila = sesion.get(ComprobanteFila, entrega.comprobante_id)
-        if webhook is None or fila is None or not webhook.activo:
-            entrega.proximo_intento = None  # dado de baja: no insistir
-            continue
-        entrega.intentos += 1
-        cuerpo = json.dumps(cuerpo_evento(fila, entrega.evento), ensure_ascii=False)
-        trabajos.append((entrega, webhook.url, webhook.secreto, cuerpo.encode("utf-8")))
     sesion.commit()
-    for entrega, url, guardado, cuerpo in trabajos:
-        try:
-            secreto = secreto_en_claro(guardado, cifrador)
-        except ErrorCifrado as e:
-            entrega.error = str(e)
-            _programar_reintento(entrega)
-            continue
-        _entregar(entrega, url, secreto, cuerpo, enviar)
+    sesion.refresh(entrega)
+    return tomada.rowcount == 1
+
+
+def _entregar(
+    sesion: Session, entrega: EntregaWebhook, cifrador: Cifrador, enviar: EnviarHTTP
+) -> bool:
+    """Un intento de entrega. ``False`` si el servidor del cliente no lo aceptó."""
+    if not _reservar(sesion, entrega):
+        return True  # la tiene otro, o ya salió
+    webhook = sesion.get(Webhook, entrega.webhook_id, populate_existing=True)
+    fila = sesion.get(ComprobanteFila, entrega.comprobante_id, populate_existing=True)
+    if webhook is None or fila is None or not webhook.activo:
+        entrega.proximo_intento = None  # dado de baja: no insistir
+        entrega.error = "El webhook se dio de baja antes de entregarlo."
+        sesion.commit()
+        return True
+    cuerpo = json.dumps(cuerpo_evento(fila, entrega.evento), ensure_ascii=False).encode("utf-8")
+    sesion.commit()  # suelta la conexión: el servidor del cliente puede tardar
+    try:
+        secreto = secreto_en_claro(webhook.secreto, cifrador)
+        cabeceras = {
+            "Content-Type": "application/json",
+            "User-Agent": "sri-docs-ec",
+            "X-SriDocs-Evento": entrega.evento,
+            "X-SriDocs-Firma": firmar_cuerpo(secreto, cuerpo),
+            "X-SriDocs-Entrega": str(entrega.id),
+            "X-SriDocs-Intento": str(entrega.intentos),
+        }
+        entrega.estado_http = enviar(webhook.url, cuerpo, cabeceras)
+        entrega.error = "" if 200 <= entrega.estado_http < 300 else f"HTTP {entrega.estado_http}"
+    except Exception as e:  # noqa: BLE001 (cualquier fallo queda anotado y se reintenta)
+        entrega.estado_http = None
+        entrega.error = f"{type(e).__name__}: {e}"
+    entrega.proximo_intento = None
+    if entrega.error and entrega.intentos < MAX_INTENTOS:
+        espera = ESPERAS[min(entrega.intentos, len(ESPERAS)) - 1]
+        entrega.proximo_intento = ahora() + dt.timedelta(seconds=espera)
     sesion.commit()
-    return len(entregas)
+    if entrega.error:
+        logger.warning(
+            "El webhook %s no aceptó la entrega %s (intento %d): %s",
+            webhook.id, entrega.id, entrega.intentos, entrega.error,
+        )  # fmt: skip
+    return not entrega.error

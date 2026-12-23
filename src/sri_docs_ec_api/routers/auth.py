@@ -50,7 +50,7 @@ def token(
         if basic is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Faltan client_id y client_secret.")
         client_id, client_secret = basic
-    fila = autenticar_cliente(sesion, client_id, client_secret)
+    fila = autenticar_cliente(sesion, client_id, client_secret, request)
     if fila is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Credenciales inválidas.")
     pedidos = set(scope.split()) if scope.strip() else fila.conjunto_scopes

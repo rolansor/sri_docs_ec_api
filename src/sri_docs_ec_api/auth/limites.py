@@ -36,6 +36,12 @@ class Limitador:
             ventana.append(ahora)
             return True
 
+    def devolver(self, clave: str) -> None:
+        """Descuenta la última petición contada: resultó no ser de las que se limitan."""
+        with self._lock:
+            if ventana := self._ventanas.get(clave):
+                ventana.pop()
+
     def _purgar(self, ahora: float) -> None:
         """Olvida las claves sin peticiones en el último minuto (si no, el dict solo crece)."""
         self._ultima_purga = ahora

@@ -15,6 +15,8 @@ desde PyPI, en Docker o en desarrollo.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +25,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config as ConfigAlembic
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Engine, text
+from sqlalchemy import Connection, Engine, text
 
 from ..db.modelos import Base
 
@@ -52,13 +54,42 @@ def revision_actual(engine: Engine) -> str | None:
 
 def migrar(engine: Engine, destino: str = "head") -> str | None:
     """Aplica las migraciones hasta ``destino``. Devuelve la revisión resultante."""
-    config = configuracion()
-    with engine.begin() as conexion:
-        if conexion.dialect.name == "postgresql":
-            conexion.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": CANDADO_PG})
-        config.attributes["connection"] = conexion
+    with en_transaccion(engine) as config:
         command.upgrade(config, destino)
     return revision_actual(engine)
+
+
+@contextmanager
+def en_transaccion(engine: Engine) -> Iterator[ConfigAlembic]:
+    """La configuración de Alembic con una conexión lista para cambiar tablas.
+
+    En SQLite se cambia una tabla haciendo otra y quitando la vieja, y no deja quitarla si otras
+    le apuntan. Por eso las llaves foráneas se apagan mientras tanto y se comprueban al final.
+    """
+    config = configuracion()
+    with engine.connect() as conexion:
+        es_sqlite = conexion.dialect.name == "sqlite"
+        if es_sqlite:
+            _llaves_foraneas(conexion, "OFF")
+        try:
+            with conexion.begin():
+                if conexion.dialect.name == "postgresql":
+                    conexion.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": CANDADO_PG})
+                config.attributes["connection"] = conexion
+                yield config
+                if es_sqlite and (
+                    rotas := conexion.exec_driver_sql("PRAGMA foreign_key_check").all()
+                ):
+                    raise RuntimeError(f"Quedaron filas que apuntan a otra que no existe: {rotas}")
+        finally:
+            if es_sqlite:
+                _llaves_foraneas(conexion, "ON")
+
+
+def _llaves_foraneas(conexion: Connection, valor: str) -> None:
+    """Fuera de una transacción: dentro, SQLite no hace caso a este cambio."""
+    conexion.exec_driver_sql(f"PRAGMA foreign_keys={valor}")
+    conexion.commit()
 
 
 def nueva_migracion(url: str, mensaje: str, rev_id: str | None = None) -> list[Any]:

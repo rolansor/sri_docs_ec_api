@@ -16,6 +16,8 @@ Es software libre (MIT) y no es un producto del SRI.
   remisión y retención.
 - Atiende a varios emisores, cada uno con su certificado `.p12`, que se guarda cifrado.
 - Si el SRI no responde, guarda el comprobante firmado y lo reintenta solo.
+- Si su sistema repite una petición porque se cortó la red, devuelve el mismo comprobante.
+- Corrige y reenvía un rechazado con el mismo número y la misma clave, como pide el SRI.
 - Avisa a su sistema cuando cambia el estado (webhooks firmados) y manda el XML y el PDF por correo.
 - Sin credenciales: lee un XML autorizado y lo devuelve en JSON o en PDF, valida cédulas y RUC, y
   descompone claves de acceso.
@@ -23,11 +25,12 @@ Es software libre (MIT) y no es un producto del SRI.
 ## Antes de emitir facturas de verdad
 
 La librería se probó contra el SRI en su ambiente de pruebas, con un certificado real. La API, con
-el SRI simulado: **todavía no la usa nadie en producción**. Lo que se sabe que falta está en
-[docs/pendientes.md](docs/pendientes.md); léalo antes. Lo más importante:
+el SRI simulado: **todavía no la usa nadie en producción**. Pruébela antes con sus comprobantes en
+el ambiente de pruebas, y mire [lo que falta](docs/pendientes.md). Desde su sistema:
 
-> Si su sistema repite una petición que se quedó sin respuesta, la API emite **otra** factura con el
-> número siguiente. Para evitarlo, mande usted el `secuencial`: así la repetición recibe un 409.
+- **Mande siempre `Idempotency-Key`** al emitir: su número de pedido, por ejemplo. Sin esa cabecera,
+  repetir una petición que se quedó sin respuesta emite **otra** factura.
+- **Atienda `DEVUELTO`, `NO_AUTORIZADO` y `SIN_RESPUESTA`**: ahí la API no puede decidir por usted.
 
 ## Ponerla en marcha
 
@@ -65,7 +68,7 @@ y un comprobante de cada tipo listo para mandar
 
 **La librería es una copia.** Se escribe y se prueba en `sri_docs_ec`, otro repositorio del autor
 (todavía privado) donde la usan más programas; va aquí dentro para que esto funcione solo. Esta copia
-es de la confirmación `d4ac498` (2026-12-23). Si en su *fork* necesita corregirla, hágalo ahí mismo y
+es de la confirmación `380e2e1` (2026-12-23). Si en su *fork* necesita corregirla, hágalo ahí mismo y
 cuéntelo en un *issue*, para que el arreglo llegue también al original.
 
 ## Por qué es así
@@ -77,8 +80,10 @@ cuéntelo en un *issue*, para que el arreglo llegue también al original.
   mismo número. SQLite sirve para probar.
 - **El worker va aparte** para que un SRI caído no detenga a la API.
 - **Un RUC pertenece a un solo cliente** de la API: con dos, los números chocarían.
-- **Un webhook nunca va a una dirección interna ni sigue una redirección**: la URL la elige el
-  cliente, y sin eso podría usar al servidor como puente.
+- **Ni un webhook ni un correo van a una dirección interna**, salvo las que autorice quien opera la
+  API: el destino lo elige el cliente, y sin eso podría usar al servidor como puente.
+- **Quien envía algo lo reserva antes** en la base, y no la deja tomada mientras contesta el SRI. Así
+  puede haber varios workers, y ninguno manda dos veces lo mismo.
 - **La firma usa RSA-SHA1** porque es lo que valida el SRI.
 
 ## Cambiarla
@@ -91,7 +96,7 @@ docker run --rm -v "$PWD":/app -w /app -e PYTHONDONTWRITEBYTECODE=1 python:3.13-
 ```
 
 - Si cambia `db/modelos.py`: `sri-docs-ec nueva-migracion --mensaje "qué cambia"`, y revise lo que
-  genera. Una prueba compara modelos y migraciones.
+  genera. Una prueba compara modelos y migraciones; si además mueve datos, añada una con datos.
 - Si cambia una ruta o un esquema: `sri-docs-ec openapi --salida docs/openapi.json`. Otra prueba lo
   comprueba.
 - Con `SRI_DOCS_EC_TEST_DATABASE_URL`, las pruebas usan un PostgreSQL de verdad. **Borran sus

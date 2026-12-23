@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..auth import ClienteAutenticado, generar_secreto, obtener_sesion, requiere_admin
 from ..db import EntregaWebhook, Webhook
 from ..esquemas import EntregaSalida, WebhookEntrada, WebhookSalida
+from ..redes import comprobar_url_externa
 from ..servicios import ErrorServicio
 from ..servicios.webhooks import cifrar_secreto
 
@@ -33,8 +34,8 @@ def _webhook(sesion: Session, cliente: ClienteAutenticado, id_webhook: int) -> W
         "Se hace un POST JSON a la URL con las cabeceras `X-SriDocs-Evento`, `X-SriDocs-Entrega`, "
         "`X-SriDocs-Intento` y `X-SriDocs-Firma` (`sha256=<HMAC-SHA256 del cuerpo con el "
         "secreto>`). El secreto solo se devuelve en esta respuesta; se guarda cifrado. Si su "
-        "servidor responde con error (4xx o 5xx) o no se puede conectar, el worker reintenta a "
-        "los 1, 5, 30 y 120 minutos. Las redirecciones no se siguen."
+        "servidor no responde 2xx, o no se puede conectar, el worker reintenta a los 1, 5, 30 y "
+        "120 minutos. Las redirecciones no se siguen y también cuentan como fallo."
     ),
 )
 def crear(
@@ -43,10 +44,14 @@ def crear(
     cliente: ClienteAutenticado = Depends(requiere_admin),
     sesion: Session = Depends(obtener_sesion),
 ) -> WebhookSalida:
+    try:
+        url = comprobar_url_externa(entrada.url, request.app.state.config.destinos_internos)
+    except ValueError as e:
+        raise ErrorServicio(422, [{"campo": "url", "mensaje": str(e)}]) from e
     secreto = entrada.secreto or generar_secreto(24)
     fila = Webhook(
         cliente_id=cliente.id,
-        url=entrada.url,
+        url=url,
         secreto=cifrar_secreto(secreto, request.app.state.cifrador),
         eventos=" ".join(entrada.eventos),
     )

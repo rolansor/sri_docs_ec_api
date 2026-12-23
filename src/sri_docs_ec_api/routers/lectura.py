@@ -1,11 +1,13 @@
 """``/v1/lectura``: subir un XML autorizado (propio o de un proveedor) y obtener JSON o RIDE.
 
-Endpoints públicos: sin credenciales se limitan por IP; con ellas, por cliente.
+Endpoints públicos: sin credenciales se limitan por IP; con ellas, por cliente. Leer el XML y
+dibujar el PDF van en otro hilo: mientras tanto la API sigue atendiendo a los demás.
 """
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from sri_docs_ec.ride import generar_ride
 from sri_docs_ec.xml import leer_xml
@@ -50,7 +52,11 @@ def _leer(contenido: bytes):
     dependencies=[Depends(limite_publico)],
 )
 async def leer(request: Request, archivo: UploadFile | None = File(None)) -> LecturaSalida:
-    doc = _leer(await _contenido(request, archivo))
+    return await run_in_threadpool(_en_limpio, await _contenido(request, archivo))
+
+
+def _en_limpio(contenido: bytes) -> LecturaSalida:
+    doc = _leer(contenido)
     return LecturaSalida(
         tipo=doc.tipo.value,
         tipo_nombre=doc.tipo.nombre,
@@ -71,7 +77,11 @@ async def leer(request: Request, archivo: UploadFile | None = File(None)) -> Lec
     responses={200: {"content": {"application/pdf": {}}}},
 )
 async def ride(request: Request, archivo: UploadFile | None = File(None)) -> Response:
-    doc = _leer(await _contenido(request, archivo))
+    return await run_in_threadpool(_en_pdf, await _contenido(request, archivo))
+
+
+def _en_pdf(contenido: bytes) -> Response:
+    doc = _leer(contenido)
     nombre = doc.clave_acceso or doc.comprobante.numero
     return Response(
         generar_ride(doc),

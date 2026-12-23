@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,7 @@ from ..esquemas import (
     EmisorEntrada,
     EmisorSalida,
     SecuencialSalida,
+    nombre_ambiente,
 )
 from ..servicios import emisores as svc
 from ..subidas import leer_archivo
@@ -76,10 +78,14 @@ async def subir_certificado(
     cliente: ClienteAutenticado = Depends(requiere_admin),
     sesion: Session = Depends(obtener_sesion),
 ) -> CertificadoSalida:
-    fila = svc.obtener_emisor(sesion, cliente.id, ruc)
     contenido = await leer_archivo(archivo, MAX_P12, "El certificado", request)
-    resumen = svc.cargar_certificado(sesion, fila, contenido, clave, request.app.state.cifrador)
-    return CertificadoSalida(cargado=True, resumen=resumen)
+
+    def guardar() -> CertificadoSalida:
+        fila = svc.obtener_emisor(sesion, cliente.id, ruc)
+        svc.cargar_certificado(sesion, fila, contenido, clave, request.app.state.cifrador)
+        return CertificadoSalida.desde_fila(fila)
+
+    return await run_in_threadpool(guardar)
 
 
 @router.get(
@@ -92,8 +98,7 @@ def ver_certificado(
     cliente: ClienteAutenticado = Depends(requiere_consultar),
     sesion: Session = Depends(obtener_sesion),
 ) -> CertificadoSalida:
-    fila = svc.obtener_emisor(sesion, cliente.id, ruc)
-    return CertificadoSalida(cargado=fila.tiene_certificado, resumen=fila.certificado)
+    return CertificadoSalida.desde_fila(svc.obtener_emisor(sesion, cliente.id, ruc))
 
 
 @router.put(
@@ -108,9 +113,12 @@ async def subir_logo(
     cliente: ClienteAutenticado = Depends(requiere_admin),
     sesion: Session = Depends(obtener_sesion),
 ) -> None:
-    fila = svc.obtener_emisor(sesion, cliente.id, ruc)
     contenido = await leer_archivo(archivo, MAX_LOGO, "El logo", request)
-    svc.guardar_logo(sesion, fila, contenido)
+
+    def guardar() -> None:
+        svc.guardar_logo(sesion, svc.obtener_emisor(sesion, cliente.id, ruc), contenido)
+
+    await run_in_threadpool(guardar)
 
 
 @router.delete(
@@ -139,13 +147,14 @@ def configurar_correo(
     sesion: Session = Depends(obtener_sesion),
 ) -> None:
     fila = svc.obtener_emisor(sesion, cliente.id, ruc)
-    svc.guardar_correo(sesion, fila, entrada, request.app.state.cifrador)
+    estado = request.app.state
+    svc.guardar_correo(sesion, fila, entrada, estado.cifrador, estado.config.destinos_internos)
 
 
 @router.get(
     "/{ruc}/secuenciales",
     response_model=list[SecuencialSalida],
-    summary="Último secuencial por tipo y punto de emisión",
+    summary="Último secuencial por ambiente, tipo y punto de emisión",
 )
 def secuenciales(
     ruc: str,
@@ -155,6 +164,7 @@ def secuenciales(
     fila = svc.obtener_emisor(sesion, cliente.id, ruc)
     return [
         SecuencialSalida(
+            ambiente=nombre_ambiente(s.ambiente),
             tipo=s.tipo,
             establecimiento=s.establecimiento,
             punto_emision=s.punto_emision,

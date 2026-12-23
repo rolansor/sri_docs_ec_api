@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import json
+import socket
 
 from sri_docs_ec.sri import SRINoDisponible
 from sri_docs_ec_api import worker
-from sri_docs_ec_api.db import Comprobante
+from sri_docs_ec_api.db import Comprobante, Emisor
 from sri_docs_ec_api.servicios.webhooks import verificar_firma
 
-from .conftest import RUC, autorizacion, mensaje, respuesta_autorizacion, respuesta_recepcion
+from .conftest import (
+    HACE_MUCHO,
+    RUC,
+    autorizacion,
+    mensaje,
+    respuesta_autorizacion,
+    respuesta_recepcion,
+)
 
 
 def test_emitir_autorizado(http, token, emisor_registrado, factura_json, sri_autoriza):
@@ -69,7 +77,11 @@ def test_secuenciales_automaticos_y_duplicados(http, token, emisor_registrado, f
     )
     autoriza()
     r = http.post("/v1/comprobantes", json=factura_json, headers=token)
+    # El 409 dice cuál es el que ya lo tiene: se encuentra también por su número.
+    r_numero = http.get("/v1/comprobantes", headers=token, params={"numero": "001-001-000000010"})
+    [existente] = r_numero.json()["items"]
     assert r.status_code == 409 and "000000010" in r.json()["detail"]
+    assert existente["clave_acceso"] in r.json()["detail"]
     del factura_json["comprobante"]["secuencial"]
     autoriza()
     assert (
@@ -78,7 +90,8 @@ def test_secuenciales_automaticos_y_duplicados(http, token, emisor_registrado, f
         .endswith("000000011")
     )
     sec = http.get(f"/v1/emisores/{RUC}/secuenciales", headers=token).json()
-    assert sec == [{"tipo": "01", "establecimiento": "001", "punto_emision": "001", "ultimo": 11}]
+    serie = {"tipo": "01", "establecimiento": "001", "punto_emision": "001"}
+    assert sec == [{"ambiente": "pruebas", **serie, "ultimo": 11}]
 
     r = http.get(
         "/v1/comprobantes",
@@ -107,6 +120,13 @@ def test_errores_de_entrada(http, token, emisor_registrado, factura_json, datos_
     assert r.status_code == 422 and r.json()["detail"][0]["campo"] == "detalles"
     r = http.post("/v1/comprobantes", json={**factura_json, "tipo": "02"}, headers=token)
     assert r.status_code == 422
+    for malo in ("0", "1000", "A01", "-1", "1.5", "²", [1], True):
+        comprobante = {**factura_json["comprobante"], "establecimiento": malo}
+        r = http.post(
+            "/v1/comprobantes", json={**factura_json, "comprobante": comprobante}, headers=token
+        )
+        assert r.status_code == 422, malo
+        assert r.json()["detail"][0]["campo"] == "establecimiento"
     # Emisor sin certificado
     otro = {**datos_emisor, "ruc": "1790012345001"}
     http.post("/v1/emisores", json=otro, headers=token)
@@ -117,7 +137,7 @@ def test_errores_de_entrada(http, token, emisor_registrado, factura_json, datos_
 
 
 def test_sri_caido_reintento_y_worker(
-    app, config, http, token, emisor_registrado, factura_json, sri, entregas_webhook
+    cambiar, config, http, token, emisor_registrado, factura_json, sri, entregas_webhook
 ):
     wh = http.post("/v1/webhooks", json={"url": "https://cliente.example.com/hook"}, headers=token)
     assert wh.status_code == 201 and wh.json()["secreto"]
@@ -134,10 +154,7 @@ def test_sri_caido_reintento_y_worker(
 
     # El worker no lo toca hasta que venza proximo_intento...
     assert worker.ejecutar(config, una_vez=True) == 0
-    with app.state.sesiones() as sesion:
-        fila = sesion.query(Comprobante).one()
-        fila.proximo_intento = None
-        sesion.commit()
+    cambiar(Comprobante, proximo_intento=HACE_MUCHO)
     # ...y cuando vence, lo envía y autoriza, notificando al webhook.
     sri([respuesta_recepcion("RECIBIDA"), respuesta_autorizacion(autorizacion("AUTORIZADO"))])
     entregas: list = []
@@ -187,17 +204,13 @@ def test_devuelto_y_reiniciar(http, token, emisor_registrado, factura_json, sri,
     assert c["estado"] == "DEVUELTO" and c["mensajes"][0]["identificador"] == "39"
     assert c["error"]["categoria"] == "rechazo" and not c["error"]["reintentable"]
     assert len(entregas_webhook) == 1 and entregas_webhook[0][2]["X-SriDocs-Evento"] == "DEVUELTO"
-    clave_vieja = c["clave_acceso"]
 
-    r = http.post(f"/v1/comprobantes/{clave_vieja}/reiniciar", headers=token)
-    assert r.status_code == 200
+    # Se reenvía con el mismo número y la misma clave, como pide el SRI.
+    r = http.post(f"/v1/comprobantes/{c['clave_acceso']}/reiniciar", headers=token)
+    assert r.status_code == 200, r.text
     c2 = r.json()
-    assert (
-        c2["estado"] == "FIRMADO"
-        and c2["clave_acceso"] != clave_vieja
-        and c2["numero"] == c["numero"]
-    )
-    assert http.get(f"/v1/comprobantes/{clave_vieja}", headers=token).status_code == 404
+    assert c2["estado"] == "FIRMADO" and c2["error"] is None and c2["intentos_envio"] == 0
+    assert (c2["clave_acceso"], c2["numero"]) == (c["clave_acceso"], c["numero"])
     sri([respuesta_recepcion("RECIBIDA"), respuesta_autorizacion(autorizacion("AUTORIZADO"))])
     assert (
         http.post(f"/v1/comprobantes/{c2['clave_acceso']}/procesar", headers=token).json()["estado"]
@@ -212,7 +225,7 @@ def test_devuelto_y_reiniciar(http, token, emisor_registrado, factura_json, sri,
 
 def test_sin_esperar(http, token, emisor_registrado, factura_json, sri):
     c = http.post("/v1/comprobantes", json={**factura_json, "esperar": False}, headers=token).json()
-    assert c["estado"] == "FIRMADO" and c["intentos_envio"] == 0 and c["proximo_intento"] is None
+    assert c["estado"] == "FIRMADO" and c["intentos_envio"] == 0 and c["proximo_intento"]
     r = http.get(f"/v1/comprobantes/{c['clave_acceso']}/xml", headers=token)
     assert b"ds:Signature" in r.content and "firmado" in r.headers["content-disposition"]
     # El PDF sale como vista previa.
@@ -257,6 +270,27 @@ def test_correo(app, http, token, emisor_registrado, factura_json, sri_autoriza)
     assert r.json()["destinatarios"] == ["otro@x.com"]
 
 
+def test_el_correo_no_sale_a_la_red_interna(
+    app, http, token, emisor_registrado, factura_json, sri_autoriza, cambiar, monkeypatch
+):
+    clave = http.post("/v1/comprobantes", json=factura_json, headers=token).json()["clave_acceso"]
+    correo = {"transporte": "smtp", "remitente": "yo@empresa.com", "host": "smtp.empresa.com"}
+    r = http.put(f"/v1/emisores/{RUC}/correo", json=correo, headers=token)
+    assert r.status_code == 204, r.text
+    # El nombre parecía público, y al resolverlo lleva a la red interna.
+    interna = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.9", 587))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: interna)
+    r = http.post(f"/v1/comprobantes/{clave}/correo", headers=token)
+    assert r.status_code == 502 and "interna" in r.json()["detail"]
+    # Una plantilla mala guardada antes de que se revisaran.
+    cambiar(
+        Emisor, correo={"transporte": "memoria", "remitente": "y@x.com", "plantilla_asunto": "{x}"}
+    )
+    r = http.post(f"/v1/comprobantes/{clave}/correo", headers=token)
+    assert r.status_code == 422 and "{x}" in r.json()["detail"]
+    assert app.state.correo_memoria.enviados == []
+
+
 def test_aislamiento_entre_clientes(
     http, token, token_lector, emisor_registrado, factura_json, sri_autoriza
 ):
@@ -296,7 +330,7 @@ def test_worker_no_se_atasca_con_una_fila_rota(
     segunda = http.post("/v1/comprobantes", json=factura_json, headers=token).json()["clave_acceso"]
     with app.state.sesiones() as sesion:
         for fila in sesion.query(Comprobante).order_by(Comprobante.id):
-            fila.proximo_intento = None
+            fila.proximo_intento = HACE_MUCHO
             if fila.clave_acceso == primera:
                 fila.modelo = {"detalles": []}  # ya no se puede reconstruir: ValidationError
         sesion.commit()

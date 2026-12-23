@@ -1,8 +1,10 @@
 """Endpoints públicos: lectura de XML, RIDE, validaciones, catálogos y límite por IP."""
 
+import threading
 from pathlib import Path
 
 from sri_docs_ec.xml import generar_xml
+from sri_docs_ec_api.routers import lectura
 
 
 def test_lectura_xml_multipart_y_crudo(http, factura, autorizacion_de):
@@ -32,6 +34,26 @@ def test_lectura_xml_multipart_y_crudo(http, factura, autorizacion_de):
     r = http.post("/v1/lectura/xml/pdf", content=xml, headers={"Content-Type": "application/xml"})
     assert r.status_code == 200 and r.content.startswith(b"%PDF")
     assert factura.clave_acceso in r.headers["content-disposition"]
+
+
+def test_leer_no_frena_a_los_demas(http, factura, monkeypatch):
+    """Leer y dibujar tardan: van en otro hilo, no en el que atiende todas las peticiones."""
+    hilos: list[str] = []
+
+    def anotando(funcion):
+        def envuelta(*a, **k):
+            hilos.append(threading.current_thread().name)
+            return funcion(*a, **k)
+
+        return envuelta
+
+    for nombre in ("leer_xml", "generar_ride"):
+        monkeypatch.setattr(lectura, nombre, anotando(getattr(lectura, nombre)))
+    factura.generar_clave_acceso()
+    xml = generar_xml(factura)
+    assert http.post("/v1/lectura/xml", content=xml).status_code == 200
+    assert http.post("/v1/lectura/xml/pdf", content=xml).status_code == 200
+    assert len(hilos) == 3 and all("worker thread" in h for h in hilos)
 
 
 def test_lectura_oficial_y_errores(http):

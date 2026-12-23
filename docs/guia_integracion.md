@@ -22,9 +22,8 @@ sri-docs-ec worker               # en otra terminal: reintentos y autorizaciones
 
 **En producción**: sirva la API detrás de un proxy inverso con TLS (nginx, Caddy, Traefik).
 Si el proxy está en otra máquina o contenedor, arranque uvicorn con `--proxy-headers` y
-`--forwarded-allow-ips` para que el límite por IP de los endpoints públicos vea la IP real y
-no la del proxy. Ese límite se lleva en memoria, por proceso: con varios procesos o réplicas
-cada uno cuenta por su lado. Guarde `SRI_DOCS_EC_MASTER_KEY` junto con las copias de la base
+`--forwarded-allow-ips` para que los límites por IP vean la IP real y no la del proxy. Se
+llevan en memoria, por proceso: con varios procesos o réplicas cada uno cuenta por su lado. Guarde `SRI_DOCS_EC_MASTER_KEY` junto con las copias de la base
 de datos: sin ella los certificados, las contraseñas de correo y los secretos de webhook
 guardados no se pueden leer. Para cambiarla por otra sin volver a subir nada:
 `sri-docs-ec rotar-clave-maestra` ([despliegue](despliegue.md), sección 5).
@@ -47,6 +46,10 @@ Dos opciones equivalentes:
    `client_secret` (formulario) devuelve un JWT; envíelo en
    `Authorization: Bearer <token>`. Dura `SRI_DOCS_EC_TOKEN_MINUTOS` (60 por defecto).
 2. **API key**: cabecera `X-API-Key: <client_id>.<client_secret>` en cada petición.
+
+Con credenciales malas hay un límite de intentos por minuto y por IP
+(`SRI_DOCS_EC_LIMITE_FALLOS_POR_MINUTO`, 10): al pasarlo, 429. A quien ya se identificó bien
+hace poco no lo toca.
 
 ```bash
 curl -s -X POST http://localhost:8000/oauth/token \
@@ -74,7 +77,9 @@ curl -s -X PUT http://localhost:8000/v1/emisores/0992345678001/certificado \
 ```
 
 El `.p12` y su clave se guardan cifrados con la clave maestra del servidor y
-nunca se devuelven. Opcional: `PUT /v1/emisores/{ruc}/logo` (PNG/JPG para el RIDE)
+nunca se devuelven. Uno vencido no se admite (422), y cuando el guardado vence, emitir
+responde 409 sin gastar el número: mire `dias_para_vencer`, que se calcula cada vez que lo
+consulta. Opcional: `PUT /v1/emisores/{ruc}/logo` (PNG/JPG para el RIDE)
 y `PUT /v1/emisores/{ruc}/correo` (SMTP o Brevo para enviar comprobantes).
 Límites de tamaño: 256 KB el `.p12`, 2 MB el logo y 5 MB un XML en `/v1/lectura`
 (respuesta 413 si se superan). Al actualizar un emisor con `POST /v1/emisores`, el
@@ -87,17 +92,24 @@ librería (`Factura`, `NotaCredito`, `NotaDebito`, `LiquidacionCompra`,
 `GuiaRemision`, `Retencion`). No envíe `emisor` ni `clave_acceso`: los pone el
 servidor. Si omite `secuencial`, se asigna el siguiente del punto de emisión.
 
-**Si repite una petición que se quedó sin respuesta, sale otro comprobante** con el número
-siguiente. Para poder repetirla sin riesgo, mande usted el `secuencial`: la segunda vez recibirá un
-409. Si no, antes de repetir mire `GET /v1/comprobantes`.
+**Mande siempre la cabecera `Idempotency-Key`**, con un texto suyo que identifique la venta: su
+número de pedido o un UUID guardado junto a ella (hasta 255 caracteres). Si la conexión se corta,
+repita la misma petición con la misma llave:
 
-La numeración es una sola para pruebas y producción: un número gastado en pruebas ya no se
-puede usar en producción (409). Para que producción empiece en el 1, haga las pruebas en otra
-base de datos.
+- Con los mismos datos recibe el comprobante que ya salió, con la cabecera
+  `Idempotency-Replayed: true`. Si a la primera no le dio tiempo de enviarlo, lo envía.
+- Con otros datos, un 422 que dice qué comprobante salió con esa llave.
+- Si la primera falló con un 4xx, no emitió nada: la llave sigue libre.
+
+Sin la cabecera, repetir una petición emite **otro** comprobante con el número siguiente.
+
+Cada ambiente del SRI lleva su propia numeración: lo que se gaste en pruebas no cuenta en
+producción. Al pasar un emisor a producción, ahí empieza en el 1; si ya emitía con otro sistema,
+mande el `secuencial` en el primero y la API sigue desde ese.
 
 ```bash
 curl -s -X POST http://localhost:8000/v1/comprobantes -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" -d '{
+  -H "Idempotency-Key: pedido-1001" -H "Content-Type: application/json" -d '{
     "tipo": "01", "emisor": "0992345678001", "esperar": true,
     "comprobante": {
       "establecimiento": "001", "punto_emision": "001", "fecha_emision": "2026-10-17",
@@ -114,7 +126,7 @@ Respuesta (201):
 
 ```json
 {
-  "numero": "001-001-000000001",
+  "numero": "001-001-000000001", "ambiente": "pruebas",
   "clave_acceso": "1710202601099234567800110010010000000011234567812",
   "estado": "AUTORIZADO",
   "numero_autorizacion": "1710202601099234567800110010010000000011234567812",
@@ -130,23 +142,10 @@ Estados posibles y qué hacer:
 | Estado | Significado | Qué hacer |
 |---|---|---|
 | `AUTORIZADO` | El SRI lo autorizó | Descargar XML y PDF; enviar al cliente |
-| `ENVIADO` | Recibido por el SRI, autorización aún en proceso | Nada durante 24 horas, el plazo que la ficha técnica le da al SRI: el worker consulta y avisa por webhook. Pasado ese plazo sigue consultando, sin límite: revise el comprobante en el portal del SRI |
+| `ENVIADO` | Recibido por el SRI, autorización aún en proceso | Nada: el worker consulta y avisa por webhook. Si se cumplen 24 horas, ver abajo |
 | `FIRMADO` | Sin entregar: el SRI no respondió o falló por dentro (`error.categoria = sri_caido`), o todavía no se ha intentado | Nada: el worker reintenta con espera creciente |
-| `DEVUELTO` | El SRI rechazó la recepción (`error` lo explica) | Ver abajo |
-| `NO_AUTORIZADO` | El SRI rechazó la autorización | Ver abajo |
-
-Tras un `DEVUELTO` o un `NO_AUTORIZADO`, lea `error` y `mensajes`. La ficha técnica (5.10 y
-sección 11, nota 1) pide corregir y reenviar con la **misma** clave de acceso y el mismo
-secuencial, salvo si el RUC o el establecimiento están inactivos, cerrados o clausurados. La API
-todavía no lo hace así ([pendientes](pendientes.md)); hoy ofrece esto:
-
-- Si el problema está en los datos del comprobante o del emisor (razón social, dirección,
-  impuestos...), emita un comprobante nuevo con los datos corregidos. Llevará el siguiente
-  secuencial, y el número del rechazado queda sin usar.
-- Si el problema era el certificado o el ambiente del emisor, corríjalos y llame a
-  `POST /v1/comprobantes/{clave}/reiniciar`. Conserva el número y los datos guardados, pero
-  genera una clave de acceso nueva y vuelve a firmar con el certificado y el ambiente actuales
-  del emisor.
+| `DEVUELTO` | El SRI rechazó la recepción (`error` lo explica) | Corregirlo y reenviarlo, ver abajo |
+| `NO_AUTORIZADO` | El SRI rechazó la autorización | Lo mismo |
 
 Con `"esperar": false` la respuesta es inmediata (`FIRMADO`) y el worker hace el resto.
 `POST /v1/comprobantes/{clave}/procesar` fuerza un intento ahora. El worker reintenta
@@ -154,18 +153,48 @@ con espera creciente (30 s, 60 s, 120 s... hasta `SRI_DOCS_EC_WORKER_BACKOFF_MAX
 3600 s por defecto); `SRI_DOCS_EC_TIMEOUT_SRI` (30 s) es la espera máxima por cada
 respuesta del SRI.
 
+### Corregir un rechazado
+
+Lea `error.ayuda` y `mensajes`: dicen si hay que corregir el documento, usar otro número o
+resolver algo en el SRI. Después, `POST /v1/comprobantes/{clave}/reiniciar`:
+
+```bash
+curl -s -X POST http://localhost:8000/v1/comprobantes/<clave>/reiniciar -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"esperar": true, "comprobante": { ...el cuerpo corregido, completo... }}'
+```
+
+- Sin `comprobante` se usa el guardado: sirve cuando lo que falló fue el certificado o un dato del
+  emisor, que siempre se toman de como están ahora. Sin `esperar`, lo envía el worker.
+- Conserva el número, el ambiente y la **clave de acceso**, como pide la ficha técnica (5.10 y
+  sección 11, nota 1). La clave solo cambia si cambia la fecha de emisión, que va dentro de ella; en
+  ese caso guarde la nueva, porque la anterior deja de existir.
+- Otro `secuencial`, establecimiento o punto de emisión da 422. Si el SRI dice que ese número ya
+  está registrado (45), emita uno nuevo.
+- Da 409 mientras el SRI pueda contestar, o si se envió y no hubo respuesta: puede que ya lo tenga, y
+  autorizaría lo de antes y no lo corregido.
+
+### Si el SRI no contesta en 24 horas
+
+Es el plazo que le da la ficha técnica (5.12 y 7.5) desde que recibe el comprobante. Cumplido, el
+worker deja de preguntar: sigue `ENVIADO`, con `proximo_intento` nulo y
+`error.categoria = sin_respuesta`, y sale el webhook `SIN_RESPUESTA`. Búsquelo en el portal del SRI y,
+si no está, llame a `/procesar`: manda otra vez el mismo XML, con la misma clave, y el plazo vuelve a
+contar.
+
 ## 5. Webhooks
 
 ```bash
 curl -s -X POST http://localhost:8000/v1/webhooks -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"url": "https://mi-sistema.com/sri/hook", "eventos": ["AUTORIZADO", "NO_AUTORIZADO", "DEVUELTO"]}'
+  -d '{"url": "https://mi-sistema.com/sri/hook"}'
 # {"id":1,"url":"...","secreto":"<guárdelo: no se vuelve a mostrar>",...}
 ```
 
-Cada cambio de estado hace un `POST` JSON a la URL con estas cabeceras:
+Por defecto avisa de `AUTORIZADO`, `NO_AUTORIZADO`, `DEVUELTO` y `SIN_RESPUESTA` (se cumplieron las
+24 horas del SRI). Con `eventos` se elige cuáles, y se puede añadir `ENVIADO`. Cada aviso es un `POST`
+JSON a la URL con estas cabeceras:
 
-- `X-SriDocs-Evento`: el estado que dispara el aviso.
+- `X-SriDocs-Evento`: lo que dispara el aviso.
 - `X-SriDocs-Entrega`: el id de la entrega (el mismo en todos sus intentos).
 - `X-SriDocs-Intento`: 1 en el primer envío, 2 en el primer reintento...
 - `X-SriDocs-Firma`: `sha256=<HMAC-SHA256 del cuerpo con el secreto>`.
@@ -185,15 +214,15 @@ Cuerpo: `{"evento": "AUTORIZADO", "fecha": "...", "comprobante": {"clave_acceso"
 Las entregas quedan registradas en `GET /v1/webhooks/{id}/entregas`.
 
 Reglas: la URL debe ser **pública** (http o https); se rechazan `localhost`, direcciones
-privadas o de la red interna y nombres sin dominio, y no se siguen redirecciones.
+privadas o de la red interna y nombres sin dominio, salvo los que autorice quien opera la API
+([despliegue](despliegue.md), sección 3).
 
-Reintentos: si su servidor responde con un error (4xx o 5xx) o no se puede conectar, el
-worker reintenta la entrega a los 1, 5, 30 y 120 minutos: cinco intentos en total. Cada
-reintento lleva el mismo `evento` y los datos del comprobante en ese momento. Una
-redirección (3xx) no se sigue ni se reintenta. Si se agotan los intentos, la entrega queda
-con `error` y `proximo_intento` nulo; consulte el estado con `GET /v1/comprobantes/{clave}`.
-Su sistema puede recibir el mismo aviso más de una vez: use `X-SriDocs-Entrega` para no
-procesarlo dos veces.
+Reintentos: conteste con un **2xx** en menos de 10 segundos. Con cualquier otra respuesta (también
+una redirección, que no se sigue), o si no se puede conectar, el worker reintenta a los 1, 5, 30 y
+120 minutos: cinco intentos en total. Cada reintento lleva el mismo `evento` y los datos del
+comprobante en ese momento. Si se agotan, la entrega queda con `error` y `proximo_intento` nulo;
+consulte el estado con `GET /v1/comprobantes/{clave}`. Si su servidor lo recibió pero la respuesta se
+perdió, el mismo aviso llega otra vez: use `X-SriDocs-Entrega` para no procesarlo dos veces.
 
 `DELETE /v1/webhooks/{id}` da de baja el webhook: deja de avisar, sale del listado y no
 reintenta lo pendiente. Sus entregas anteriores se conservan.
@@ -227,7 +256,10 @@ Sin cuerpo, el correo va al receptor del comprobante. Para otras direcciones env
 `AUTORIZADO` (si no, 409).
 
 `plantilla_asunto` y `plantilla_cuerpo` admiten `{tipo}`, `{numero}`, `{empresa}`, `{ruc}`,
-`{receptor}`, `{fecha}`, `{total}`, `{autorizacion}` y `{clave_acceso}`.
+`{receptor}`, `{fecha}`, `{total}`, `{autorizacion}` y `{clave_acceso}`. Una llave que sea texto se
+escribe doble. Con otro campo, o con una llave sin su pareja, guardar la configuración da 422.
+
+El `host` tiene que ser público, como la URL de un webhook.
 
 ## 7. Endpoints públicos (sin credenciales)
 
@@ -273,22 +305,23 @@ Las respuestas de error llevan `{"detail": ...}`.
 | 401 | Sin credenciales, credenciales inválidas o token vencido |
 | 403 | Scope insuficiente |
 | 404 | No existe para este cliente (o el RUC no existe en SRI en Línea) |
-| 409 | Duplicado (mismo número, RUC de otro cliente), emisor sin certificado o sin correo, acción no válida en ese estado |
+| 409 | Duplicado (mismo número, RUC de otro cliente), emisor sin certificado vigente o sin correo, acción no válida en ese estado |
 | 413 | El archivo o el XML pasa del límite de tamaño |
 | 422 | Datos inválidos (ver abajo) |
-| 429 | Límite de los endpoints públicos |
-| 500 | No se pudo firmar, el certificado guardado ya no abre, o un caso que la API aún no controla: una plantilla de correo con un campo que no existe, un establecimiento o punto de emisión de más de tres dígitos, o `/procesar` después de cambiar el ambiente del emisor |
+| 429 | Límite de los endpoints públicos, o demasiados intentos con credenciales malas. `Retry-After` dice cuántos segundos esperar |
+| 500 | El certificado guardado ya no abre, o un fallo de la API |
 | 502 | Falló el envío del correo, o SRI en Línea no respondió a la consulta de RUC |
 | 503 | El servidor no tiene clave maestra, o no es la que cifró los datos |
 
 El `detail` de un 422 tiene una de estas tres formas:
 
 - Si el JSON de la petición no tiene la forma esperada (falta un campo, un tipo no
-  corresponde, una URL de webhook no es pública...): la lista estándar de FastAPI,
+  corresponde...): la lista estándar de FastAPI,
   `[{"type": ..., "loc": ["body", ...], "msg": ..., "input": ...}]`.
-- Si falla el cuerpo de `comprobante` al emitir: una lista de `{"campo": ..., "mensaje": ...}`.
-- En los demás casos (XML ilegible, comprobante que no pasa el XSD, correo sin
-  destinatario...): un texto.
+- Si falla el cuerpo de `comprobante`, o la URL de un webhook no es pública: una lista de
+  `{"campo": ..., "mensaje": ...}`.
+- En los demás casos (XML ilegible, comprobante que no pasa el XSD, `Idempotency-Key` usada con
+  otros datos, certificado vencido...): un texto.
 
 Un comprobante rechazado por el SRI no es un error HTTP: la respuesta es 201 con
 `estado` `DEVUELTO` o `NO_AUTORIZADO`, `mensajes` del SRI y `error` clasificado

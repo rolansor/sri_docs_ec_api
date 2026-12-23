@@ -6,7 +6,7 @@
     "license": {
       "name": "MIT"
     },
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "paths": {
     "/health": {
@@ -486,7 +486,7 @@
         "tags": [
           "emisores"
         ],
-        "summary": "Último secuencial por tipo y punto de emisión",
+        "summary": "Último secuencial por ambiente, tipo y punto de emisión",
         "operationId": "secuenciales_v1_emisores__ruc__secuenciales_get",
         "security": [
           {
@@ -541,7 +541,7 @@
           "comprobantes"
         ],
         "summary": "Emitir un comprobante",
-        "description": "Genera la clave de acceso y el XML, lo valida contra el XSD, lo firma y, con `esperar=true`, lo envía al SRI y consulta la autorización. Responde el estado alcanzado: AUTORIZADO, ENVIADO (el worker sigue consultando), FIRMADO (SRI no disponible, se reintenta), DEVUELTO o NO_AUTORIZADO (con el detalle del error).",
+        "description": "Genera la clave de acceso y el XML, lo valida contra el XSD, lo firma y, con `esperar=true`, lo envía al SRI y consulta la autorización. Responde el estado alcanzado: AUTORIZADO, ENVIADO (el worker sigue consultando), FIRMADO (SRI no disponible, se reintenta), DEVUELTO o NO_AUTORIZADO (con el detalle del error).\n\nMande siempre `Idempotency-Key`: si se corta la conexión, repita la misma petición con la misma llave y recibirá el comprobante que ya salió, no otro.",
         "operationId": "emitir_v1_comprobantes_post",
         "security": [
           {
@@ -549,6 +549,28 @@
           },
           {
             "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Una por cada venta, elegida por usted: su número de pedido o un UUID. Repetida con los mismos datos devuelve el mismo comprobante, con la cabecera `Idempotency-Replayed: true`; con otros datos, 422",
+              "title": "Idempotency-Key"
+            },
+            "description": "Una por cada venta, elegida por usted: su número de pedido o un UUID. Repetida con los mismos datos devuelve el mismo comprobante, con la cabecera `Idempotency-Replayed: true`; con otros datos, 422"
           }
         ],
         "requestBody": {
@@ -652,6 +674,46 @@
               "title": "Emisor"
             },
             "description": "RUC"
+          },
+          {
+            "name": "ambiente",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "pruebas",
+                    "produccion"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "El del SRI con el que se emitió",
+              "title": "Ambiente"
+            },
+            "description": "El del SRI con el que se emitió"
+          },
+          {
+            "name": "numero",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Completo: 001-001-000000123",
+              "title": "Numero"
+            },
+            "description": "Completo: 001-001-000000123"
           },
           {
             "name": "desde",
@@ -891,6 +953,7 @@
           "comprobantes"
         ],
         "summary": "Reintentar ahora el envío o la consulta de autorización",
+        "description": "Sin esperar al worker. Si el SRI no respondió en 24 horas, manda otra vez el mismo XML y el plazo vuelve a contar. No hace nada con uno que ya terminó, ni con uno que se está enviando en ese momento.",
         "operationId": "procesar_v1_comprobantes__clave__procesar_post",
         "security": [
           {
@@ -940,8 +1003,8 @@
         "tags": [
           "comprobantes"
         ],
-        "summary": "Tras un DEVUELTO o NO_AUTORIZADO: clave nueva, XML regenerado y firmado",
-        "description": "Úselo después de cambiar el certificado o el ambiente del emisor. Conserva el número y los datos guardados del comprobante y del emisor; solo cambia la clave de acceso y vuelve a firmar. Si el error está en los datos, emita un comprobante nuevo. Luego llame a /procesar o deje al worker.",
+        "summary": "Tras un DEVUELTO o NO_AUTORIZADO: corregir y volver a enviar",
+        "description": "Vuelve a armarlo y a firmarlo, con el cuerpo corregido que usted mande (o con el guardado, si lo que falló fue el certificado o los datos del emisor). Conserva el número, el ambiente y la clave de acceso, como pide el SRI; la clave solo cambia si cambia la fecha de emisión. Queda FIRMADO y lo envía el worker, o ahora mismo con `esperar`.\n\n409 si está autorizado, si el SRI todavía puede contestar o si se envió y no hubo respuesta: puede que ya lo tenga.",
         "operationId": "reiniciar_v1_comprobantes__clave__reiniciar_post",
         "security": [
           {
@@ -962,6 +1025,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ReinicioEntrada"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Entrada"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1442,7 +1522,7 @@
           "webhooks"
         ],
         "summary": "Registrar un aviso automático (webhook) a su sistema",
-        "description": "Se hace un POST JSON a la URL con las cabeceras `X-SriDocs-Evento`, `X-SriDocs-Entrega`, `X-SriDocs-Intento` y `X-SriDocs-Firma` (`sha256=<HMAC-SHA256 del cuerpo con el secreto>`). El secreto solo se devuelve en esta respuesta; se guarda cifrado. Si su servidor responde con error (4xx o 5xx) o no se puede conectar, el worker reintenta a los 1, 5, 30 y 120 minutos. Las redirecciones no se siguen.",
+        "description": "Se hace un POST JSON a la URL con las cabeceras `X-SriDocs-Evento`, `X-SriDocs-Entrega`, `X-SriDocs-Intento` y `X-SriDocs-Firma` (`sha256=<HMAC-SHA256 del cuerpo con el secreto>`). El secreto solo se devuelve en esta respuesta; se guarda cifrado. Si su servidor no responde 2xx, o no se puede conectar, el worker reintenta a los 1, 5, 30 y 120 minutos. Las redirecciones no se siguen y también cuentan como fallo.",
         "operationId": "crear_v1_webhooks_post",
         "requestBody": {
           "content": {
@@ -1718,7 +1798,7 @@
               }
             ],
             "title": "Resumen",
-            "description": "Datos del certificado: titular, emisor (entidad certificadora), valido_desde, valido_hasta, dias_para_vencer, vigente. Nunca incluye la clave."
+            "description": "Datos del certificado: titular, emisor (entidad certificadora), valido_desde, valido_hasta, vigente, dias_para_vencer (negativo si ya venció). Nunca incluye la clave."
           }
         },
         "type": "object",
@@ -1807,6 +1887,15 @@
             "type": "string",
             "title": "Emisor",
             "description": "RUC del emisor"
+          },
+          "ambiente": {
+            "type": "string",
+            "enum": [
+              "pruebas",
+              "produccion"
+            ],
+            "title": "Ambiente",
+            "description": "Ambiente del SRI con el que se emitió"
           },
           "numero": {
             "type": "string",
@@ -1903,7 +1992,7 @@
               }
             ],
             "title": "Proximo Intento",
-            "description": "Cuándo volverá a intentarlo el worker (null: nada pendiente)"
+            "description": "Cuándo volverá a intentarlo el worker (null: nada programado). ENVIADO con null: el SRI no respondió en 24 horas y hay que pedir que se envíe otra vez"
           },
           "correo_enviado": {
             "type": "boolean",
@@ -1935,6 +2024,7 @@
           "tipo",
           "tipo_nombre",
           "emisor",
+          "ambiente",
           "numero",
           "clave_acceso",
           "estado",
@@ -1988,10 +2078,13 @@
                 "type": "null"
               }
             ],
-            "title": "Host"
+            "title": "Host",
+            "description": "Servidor SMTP público"
           },
           "puerto": {
             "type": "integer",
+            "maximum": 65535.0,
+            "minimum": 1.0,
             "title": "Puerto",
             "default": 587
           },
@@ -2047,7 +2140,8 @@
                 "type": "null"
               }
             ],
-            "title": "Plantilla Asunto"
+            "title": "Plantilla Asunto",
+            "description": "Con campos entre llaves: {numero}, {receptor}, {total}..."
           },
           "plantilla_cuerpo": {
             "anyOf": [
@@ -2058,7 +2152,8 @@
                 "type": "null"
               }
             ],
-            "title": "Plantilla Cuerpo"
+            "title": "Plantilla Cuerpo",
+            "description": "Los mismos campos. Una llave que sea texto se escribe doble"
           },
           "excluidos": {
             "items": {
@@ -2348,7 +2443,7 @@
           "evento": {
             "type": "string",
             "title": "Evento",
-            "description": "Estado que disparó el aviso"
+            "description": "Lo que disparó el aviso"
           },
           "estado_http": {
             "anyOf": [
@@ -2365,7 +2460,7 @@
           "error": {
             "type": "string",
             "title": "Error",
-            "description": "Vacío si la entrega fue bien; si no, el motivo"
+            "description": "Vacío si la entrega fue bien o aún no se envía; si no, el motivo"
           },
           "intentos": {
             "type": "integer",
@@ -2409,7 +2504,7 @@
           "categoria": {
             "type": "string",
             "title": "Categoria",
-            "description": "sri_caido | en_proceso | clave_en_proceso | clave_registrada | configuracion | rechazo | comprobante | desconocido"
+            "description": "sri_caido | en_proceso | clave_en_proceso | clave_registrada | sin_respuesta | configuracion | rechazo | comprobante | desconocido"
           },
           "titulo": {
             "type": "string",
@@ -2646,6 +2741,31 @@
         ],
         "title": "RegimenRimpe"
       },
+      "ReinicioEntrada": {
+        "properties": {
+          "comprobante": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comprobante",
+            "description": "El cuerpo corregido, completo, como al emitir. Sin él se usa el guardado. El número puede faltar; si viene, debe ser el mismo"
+          },
+          "esperar": {
+            "type": "boolean",
+            "title": "Esperar",
+            "description": "True: lo envía ahora y espera la autorización. False: lo envía el worker",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "ReinicioEntrada"
+      },
       "SaludSalida": {
         "properties": {
           "estado": {
@@ -2687,6 +2807,14 @@
       },
       "SecuencialSalida": {
         "properties": {
+          "ambiente": {
+            "type": "string",
+            "enum": [
+              "pruebas",
+              "produccion"
+            ],
+            "title": "Ambiente"
+          },
           "tipo": {
             "type": "string",
             "title": "Tipo"
@@ -2706,6 +2834,7 @@
         },
         "type": "object",
         "required": [
+          "ambiente",
           "tipo",
           "establecimiento",
           "punto_emision",
@@ -2812,12 +2941,13 @@
                 "AUTORIZADO",
                 "NO_AUTORIZADO",
                 "DEVUELTO",
+                "SIN_RESPUESTA",
                 "ENVIADO"
               ]
             },
             "type": "array",
             "title": "Eventos",
-            "description": "Estados que disparan el aviso"
+            "description": "Qué dispara el aviso: un cambio a ese estado o, con SIN_RESPUESTA, que se cumplan 24 horas sin que el SRI conteste"
           },
           "secreto": {
             "anyOf": [
@@ -2925,7 +3055,7 @@
     },
     {
       "name": "comprobantes",
-      "description": "Emitir facturas y demás documentos, ver su estado, descargar el XML y el PDF, enviarlos por correo, reintentar."
+      "description": "Emitir facturas y demás documentos, ver su estado, descargar el XML y el PDF, enviarlos por correo, y corregir y reenviar un rechazado."
     },
     {
       "name": "webhooks",

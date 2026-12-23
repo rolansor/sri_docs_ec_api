@@ -25,11 +25,17 @@ def respuesta_autorizacion(*autorizaciones, clave="1" * 49):
     )
 
 
-def autorizacion(estado, mensajes=(), numero="1" * 49, comprobante="<factura/>"):
+def autorizacion(
+    estado,
+    mensajes=(),
+    numero="1" * 49,
+    comprobante="<factura/>",
+    fecha="2026-10-17T10:00:00-05:00",
+):
     return NS(
         estado=estado,
         numeroAutorizacion=numero,
-        fechaAutorizacion="2026-10-17T10:00:00-05:00",
+        fechaAutorizacion=fecha,
         ambiente="PRUEBAS",
         comprobante=comprobante,
         mensajes=NS(mensaje=list(mensajes)),

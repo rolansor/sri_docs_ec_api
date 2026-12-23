@@ -9,7 +9,7 @@ usarla; aquí se explica cómo tenerla en marcha de forma segura.
 |---|---|---|
 | PostgreSQL | Clientes, emisores (certificados cifrados), comprobantes, webhooks | 1 (con respaldo) |
 | API (`sri-docs-ec api`) | Atiende HTTP, emite en línea | 1 o más |
-| Worker (`sri-docs-ec worker`) | Reintentos con el SRI caído, autorizaciones pendientes, reintentos de webhooks | 1 o más |
+| Worker (`sri-docs-ec worker`) | Reintentos con el SRI caído, autorizaciones pendientes, webhooks que faltan por entregar | 1 o más |
 | Proxy inverso con TLS | Termina HTTPS y protege a uvicorn | 1 |
 
 `docker compose up -d --build` levanta las tres primeras; el proxy lo pone usted. Los `.env`
@@ -21,7 +21,8 @@ credenciales de PostgreSQL y, si una web propia en otro origen llama a la API,
 
 uvicorn no sirve HTTPS: ponga delante nginx, Caddy o Traefik con un certificado válido. Si
 el proxy está en otra máquina o contenedor, arranque la API con las cabeceras de proxy
-para que el límite por IP de los endpoints públicos vea la IP real:
+para que los límites por IP vean la IP real. Sin eso todos llegan con la del proxy, y las
+credenciales malas de uno frenan la entrada de los demás:
 
 ```bash
 sri-docs-ec api --host 0.0.0.0 --port 8000      # dentro del contenedor
@@ -30,7 +31,7 @@ uvicorn sri_docs_ec_api.main:app --host 0.0.0.0 --port 8000 --proxy-headers --fo
 ```
 
 Ponga en `--forwarded-allow-ips` solo la IP del proxy: si acepta cualquiera, un cliente
-puede falsificar `X-Forwarded-For` y saltarse el límite. Ejemplo mínimo con nginx:
+puede falsificar `X-Forwarded-For` y saltarse los límites. Ejemplo mínimo con nginx:
 
 ```nginx
 server {
@@ -54,17 +55,26 @@ No exponga el puerto 5432 de PostgreSQL al exterior (en `docker-compose.yml` el 
 
 ## 3. Varios procesos
 
-- Varios workers a la vez son seguros para los comprobantes: cada uno toma filas distintas (`FOR
-  UPDATE SKIP LOCKED`). Varias réplicas de la API también. Los reintentos de webhook no se
-  reservan: con más de un worker, un mismo aviso puede salir dos veces (se reconoce por
-  `X-SriDocs-Entrega`).
-- El límite público por IP vive en memoria de cada proceso: con N procesos el cupo real es
+- Varios workers y varias réplicas de la API a la vez son seguros: quien va a enviar un
+  comprobante o un aviso lo reserva antes, y los demás lo saltan. Si ese proceso muere, la reserva
+  vence sola (dos minutos en un aviso; en un comprobante, algo más de lo que puede tardar el SRI)
+  y lo toma otro.
+- Una emisión con `esperar` ocupa un hilo mientras el SRI contesta, y cada proceso de la API tiene
+  40. Si emite mucho, use `"esperar": false` con webhooks, o más procesos.
+- Los límites por IP viven en memoria de cada proceso: con N procesos el cupo real es
   N veces mayor. Si eso importa, limite en el proxy, que ve todas las peticiones (receta
   abajo); la API no necesita Redis ni otro servicio para esto.
 - `SRI_DOCS_EC_JWT_SECRET` debe ser el mismo en todas las réplicas; si falta, cada proceso
   genera uno y los tokens de una réplica no valen en otra.
 - Las migraciones las aplica el primero que arranca; el resto espera el candado
   (`pg_advisory_xact_lock`). Puede aplicarlas antes a mano con `sri-docs-ec migrar`.
+
+**A qué servidores se conecta.** Las URL de los webhooks y el servidor de correo los elige el
+cliente de la API, así que solo se admiten públicos: se mira el nombre al guardarlos y sus
+direcciones al conectar. Si uno suyo está en la red interna, autorícelo con
+`SRI_DOCS_EC_DESTINOS_INTERNOS=erp,10.0.0.5` (nombres o direcciones IP, tal como los escribe el
+cliente). Vale para todos los clientes de la API. Los webhooks no pasan por un proxy de salida
+(`HTTPS_PROXY`): el servidor debe poder salir a internet directamente.
 
 Límite por IP común a todas las réplicas, en nginx (solo los endpoints públicos; los demás
 exigen credenciales):
@@ -165,24 +175,32 @@ al rotar.
   hace dos peticiones al SRI).
 - Comprobantes en `FIRMADO` o `ENVIADO` con `proximo_intento` muy antiguo: el worker no
   está corriendo. `GET /v1/comprobantes?estado=FIRMADO`.
+- Comprobantes `ENVIADO` con `proximo_intento` nulo: el SRI no contestó en 24 horas y alguien tiene
+  que decidir ([guía](guia_integracion.md), sección 4).
 - Entregas de webhook con `error` y `proximo_intento` nulo: se agotaron los cinco
   intentos; su sistema debe consultar el estado por la API.
-- Certificados por vencer: `GET /v1/emisores/{ruc}/certificado` devuelve `valido_hasta`; use esa
-  fecha. `dias_para_vencer` y `vigente` son los del día en que se subió el `.p12` y no cambian, y
-  la API no avisa al firmar con uno vencido.
+- Certificados por vencer: `dias_para_vencer`, en `GET /v1/emisores`. Con uno vencido no se emite
+  (409); lo que ya estaba firmado sí se sigue enviando.
 - Logs: la API y el worker escriben en la salida estándar; la URL de la base de datos se
   registra sin contraseña.
 
 ## 7. Retención de datos
 
 El proyecto no borra nada por sí mismo. Los comprobantes (con XML firmado y autorizado) hay
-que conservarlos el plazo que exige la normativa tributaria; las entregas de webhook y la
-bitácora pueden purgarse con una tarea de base de datos propia cuando crezcan.
+que conservarlos el plazo que exige la normativa tributaria; las entregas de webhook pueden
+purgarse con una tarea de base de datos propia cuando crezcan.
 
 ## 8. Actualizar una instalación anterior
 
 Actualizar el programa actualiza la base: la API y el worker aplican las migraciones
-pendientes al arrancar (o hágalo antes con `sri-docs-ec migrar`). Respalde primero.
+pendientes al arrancar (o hágalo antes con `sri-docs-ec migrar`). Respalde primero, y pare la API y
+el worker de la versión anterior.
+
+La migración `0003` (versión 0.2.0) separa la numeración de pruebas y de producción. El contador que
+había queda en el ambiente actual del emisor; el otro sigue desde el número más alto que haya
+emitido ahí. Si el emisor acababa de pasar a producción sin emitir todavía, producción empieza en el
+1. Compruébelo con `GET /v1/emisores/{ruc}/secuenciales`. Los webhooks que ya estaban no reciben
+`SIN_RESPUESTA`: para eso, registre uno nuevo y dé de baja el anterior.
 
 La migración `0002` hace que un RUC pertenezca a un solo cliente de la API. Si una base
 anterior tiene el mismo RUC registrado por dos clientes, la migración se detiene sin cambiar
@@ -210,7 +228,8 @@ UPDATE comprobantes SET emisor_id = 3, cliente_id = (SELECT cliente_id FROM emis
 WHERE emisor_id = 7;
 ```
 
-Ese `UPDATE` falla si los dos emisores usaron el mismo número de comprobante (mismo tipo,
+Hágalo antes de la `0003`. Ese `UPDATE` falla si los dos emisores usaron el mismo número de
+comprobante (mismo tipo,
 establecimiento, punto de emisión y secuencial). Ocurre cuando un cliente emitía en pruebas
 y el otro en producción: en ese caso lleve los comprobantes de pruebas a otra base o
 expórtelos (XML y PDF por la API) antes de borrarlos. Después ajuste `secuenciales.ultimo`

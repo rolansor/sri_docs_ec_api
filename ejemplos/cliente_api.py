@@ -14,6 +14,7 @@ import argparse
 import datetime as dt
 import json
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,8 +35,15 @@ class ClienteAPI:
             "access_token"
         ]
 
-    def _json(self, metodo: str, ruta: str, cuerpo: bytes | None = None, tipo: str | None = None):
-        cabeceras = {"Accept": "application/json"}
+    def _json(
+        self,
+        metodo: str,
+        ruta: str,
+        cuerpo: bytes | None = None,
+        tipo: str | None = None,
+        otras: dict[str, str] | None = None,
+    ):
+        cabeceras = {"Accept": "application/json", **(otras or {})}
         if tipo:
             cabeceras["Content-Type"] = tipo
         if getattr(self, "token", None):
@@ -57,6 +65,17 @@ class ClienteAPI:
 
     def get(self, ruta: str):
         return self._json("GET", ruta)
+
+    def emitir(self, datos: dict, pedido: str, intentos: int = 3) -> dict:
+        """Emite. Si se corta la conexión, repite con la misma llave: no sale otro comprobante."""
+        cuerpo, llave = json.dumps(datos).encode(), {"Idempotency-Key": pedido}
+        for intento in range(1, intentos + 1):
+            try:
+                return self._json("POST", "/v1/comprobantes", cuerpo, "application/json", llave)
+            except OSError as e:  # sin conexión, o sin respuesta a tiempo
+                if intento == intentos:
+                    raise SystemExit(f"No hubo respuesta; repita con --pedido {pedido}: {e}") from e
+                time.sleep(2**intento)
 
     def subir(
         self, ruta: str, archivo: Path, campos: dict[str, str], nombre_campo: str = "archivo"
@@ -96,6 +115,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--p12", type=Path, default=None)
     p.add_argument("--clave", default="")
     p.add_argument("--salida", type=Path, default=Path("salida"))
+    p.add_argument(
+        "--pedido", default=str(uuid.uuid4()), help="identifica la venta: una por cada una"
+    )
     args = p.parse_args(argv)
 
     api = ClienteAPI(args.url, args.client_id, args.client_secret)
@@ -108,8 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         cert = api.subir(f"/v1/emisores/{args.ruc}/certificado", args.p12, {"clave": args.clave})
         print("Certificado:", cert["resumen"]["titular"], "vence", cert["resumen"]["valido_hasta"])
 
-    comprobante = api.post(
-        "/v1/comprobantes",
+    comprobante = api.emitir(
         {
             "tipo": "01",
             "emisor": args.ruc,
@@ -131,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
                 ],
             },
         },
+        pedido=args.pedido,
     )
     print("Comprobante:", comprobante["numero"], comprobante["estado"])
     if comprobante["error"]:

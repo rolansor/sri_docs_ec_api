@@ -18,7 +18,6 @@ from sri_docs_ec.sri.errores import clasificar_error
 from .db import Comprobante as ComprobanteFila
 from .db import Emisor as EmisorFila
 from .db import EntregaWebhook, Webhook
-from .redes import comprobar_url_externa
 
 
 def a_json(valor: Any) -> Any:
@@ -40,6 +39,14 @@ def a_json(valor: Any) -> Any:
     return valor
 
 
+AmbienteSRI = Literal["pruebas", "produccion"]
+
+
+def nombre_ambiente(codigo: str) -> AmbienteSRI:
+    """``1`` y ``2`` son del SRI; hacia afuera va el nombre."""
+    return "produccion" if codigo == "2" else "pruebas"
+
+
 # -- OAuth2 ----------------------------------------------------------------
 
 
@@ -56,7 +63,7 @@ class TokenSalida(BaseModel):
 class EmisorEntrada(EmisorModelo):
     """Datos tributarios del emisor (los del modelo de la librería) más el ambiente."""
 
-    ambiente: Literal["pruebas", "produccion"] | None = None
+    ambiente: AmbienteSRI | None = None
 
     def datos_emisor(self) -> dict:
         return self.model_dump(mode="json", exclude={"ambiente"})
@@ -67,15 +74,27 @@ class CertificadoSalida(BaseModel):
     resumen: dict[str, Any] | None = Field(
         None,
         description="Datos del certificado: titular, emisor (entidad certificadora), "
-        "valido_desde, valido_hasta, dias_para_vencer, vigente. Nunca incluye la clave.",
+        "valido_desde, valido_hasta, vigente, dias_para_vencer (negativo si ya venció). "
+        "Nunca incluye la clave.",
     )
+
+    @classmethod
+    def desde_fila(cls, fila: EmisorFila) -> CertificadoSalida:
+        """Lo que depende del día se calcula al leer: lo guardado es de cuando se subió."""
+        resumen = fila.certificado
+        if resumen:
+            hoy = dt.datetime.now(dt.UTC)
+            desde, hasta = (
+                dt.datetime.fromisoformat(resumen[c]) for c in ("valido_desde", "valido_hasta")
+            )
+            hoy_vale = {"vigente": desde <= hoy <= hasta, "dias_para_vencer": (hasta - hoy).days}
+            resumen = {**resumen, **hoy_vale}
+        return cls(cargado=fila.tiene_certificado, resumen=resumen)
 
 
 class EmisorSalida(BaseModel):
     ruc: str
-    ambiente: Literal["pruebas", "produccion"] = Field(
-        description="Ambiente del SRI al que se envían sus comprobantes"
-    )
+    ambiente: AmbienteSRI = Field(description="Ambiente del SRI al que se envían sus comprobantes")
     datos: dict[str, Any] = Field(
         description="Datos tributarios tal como se registraron (razón social, dirección, "
         "obligado a contabilidad, leyendas...)"
@@ -90,9 +109,9 @@ class EmisorSalida(BaseModel):
     def desde_fila(cls, fila: EmisorFila) -> EmisorSalida:
         return cls(
             ruc=fila.ruc,
-            ambiente="produccion" if fila.ambiente == "2" else "pruebas",
+            ambiente=nombre_ambiente(fila.ambiente),
             datos=fila.datos,
-            certificado=CertificadoSalida(cargado=fila.tiene_certificado, resumen=fila.certificado),
+            certificado=CertificadoSalida.desde_fila(fila),
             logo=fila.logo is not None,
             correo_configurado=fila.correo is not None,
             creado=fila.creado,
@@ -106,18 +125,23 @@ class CorreoEntrada(BaseModel):
     transporte: Literal["smtp", "brevo", "memoria"]
     remitente: str = Field(description="'Nombre <correo>' o solo el correo")
     responder_a: str | None = None
-    host: str | None = None
-    puerto: int = 587
+    host: str | None = Field(None, description="Servidor SMTP público")
+    puerto: int = Field(587, ge=1, le=65535)
     usuario: str | None = None
     clave: str | None = None
     seguridad: Literal["starttls", "ssl", "ninguna"] = "starttls"
     api_key: str | None = None
-    plantilla_asunto: str | None = None
-    plantilla_cuerpo: str | None = None
+    plantilla_asunto: str | None = Field(
+        None, description="Con campos entre llaves: {numero}, {receptor}, {total}..."
+    )
+    plantilla_cuerpo: str | None = Field(
+        None, description="Los mismos campos. Una llave que sea texto se escribe doble"
+    )
     excluidos: list[str] = Field(default_factory=list)
 
 
 class SecuencialSalida(BaseModel):
+    ambiente: AmbienteSRI
     tipo: str
     establecimiento: str
     punto_emision: str
@@ -167,11 +191,23 @@ class ComprobanteEntrada(BaseModel):
     )
 
 
+class ReinicioEntrada(BaseModel):
+    comprobante: dict[str, Any] | None = Field(
+        None,
+        description="El cuerpo corregido, completo, como al emitir. Sin él se usa el guardado. El "
+        "número puede faltar; si viene, debe ser el mismo",
+    )
+    esperar: bool = Field(
+        False,
+        description="True: lo envía ahora y espera la autorización. False: lo envía el worker",
+    )
+
+
 class ErrorSalida(BaseModel):
     """Último error del comprobante, clasificado para saber qué hacer."""
 
     categoria: str = Field(
-        description="sri_caido | en_proceso | clave_en_proceso | clave_registrada | "
+        description="sri_caido | en_proceso | clave_en_proceso | clave_registrada | sin_respuesta | "
         "configuracion | rechazo | comprobante | desconocido"
     )
     titulo: str = Field(description="Resumen en una frase")
@@ -202,6 +238,7 @@ class ComprobanteSalida(BaseModel):
     )
     tipo_nombre: str
     emisor: str = Field(description="RUC del emisor")
+    ambiente: AmbienteSRI = Field(description="Ambiente del SRI con el que se emitió")
     numero: str = Field(
         description="Establecimiento-punto de emisión-secuencial (001-001-000000001)"
     )
@@ -219,7 +256,8 @@ class ComprobanteSalida(BaseModel):
     error: ErrorSalida | None = Field(description="Último error clasificado, o null si no hubo")
     intentos_envio: int = Field(description="Veces que se envió al SRI")
     proximo_intento: dt.datetime | None = Field(
-        description="Cuándo volverá a intentarlo el worker (null: nada pendiente)"
+        description="Cuándo volverá a intentarlo el worker (null: nada programado). ENVIADO con null: "
+        "el SRI no respondió en 24 horas y hay que pedir que se envíe otra vez"
     )
     correo_enviado: bool = Field(description="True si ya se mandó al receptor por correo")
     creado: dt.datetime
@@ -228,7 +266,7 @@ class ComprobanteSalida(BaseModel):
 
     @classmethod
     def desde_fila(cls, fila: ComprobanteFila) -> ComprobanteSalida:
-        autorizacion = fila.autorizacion or {}
+        autorizacion = fila.datos_autorizacion
         fecha_aut = autorizacion.get("fecha_autorizacion")
         error = None
         if fila.ultimo_error:
@@ -246,6 +284,7 @@ class ComprobanteSalida(BaseModel):
             tipo=fila.tipo,
             tipo_nombre=TipoComprobante(fila.tipo).nombre,
             emisor=fila.emisor.ruc,
+            ambiente=nombre_ambiente(fila.ambiente),
             numero=fila.numero,
             clave_acceso=fila.clave_acceso,
             estado=fila.estado,
@@ -319,7 +358,7 @@ class LecturaSalida(BaseModel):
 
 # -- Webhooks -------------------------------------------------------------------
 
-EventoWebhook = Literal["AUTORIZADO", "NO_AUTORIZADO", "DEVUELTO", "ENVIADO"]
+EventoWebhook = Literal["AUTORIZADO", "NO_AUTORIZADO", "DEVUELTO", "SIN_RESPUESTA", "ENVIADO"]
 
 
 class WebhookEntrada(BaseModel):
@@ -328,17 +367,13 @@ class WebhookEntrada(BaseModel):
         "direcciones de la red interna ni `localhost`."
     )
     eventos: list[EventoWebhook] = Field(
-        default_factory=lambda: ["AUTORIZADO", "NO_AUTORIZADO", "DEVUELTO"],
-        description="Estados que disparan el aviso",
+        default_factory=lambda: ["AUTORIZADO", "NO_AUTORIZADO", "DEVUELTO", "SIN_RESPUESTA"],
+        description="Qué dispara el aviso: un cambio a ese estado o, con SIN_RESPUESTA, que se "
+        "cumplan 24 horas sin que el SRI conteste",
     )
     secreto: str | None = Field(
         None, min_length=16, description="Clave HMAC; si falta se genera y se devuelve una vez"
     )
-
-    @field_validator("url")
-    @classmethod
-    def _url_publica(cls, url: str) -> str:
-        return comprobar_url_externa(url)
 
     @field_validator("secreto")
     @classmethod
@@ -373,11 +408,13 @@ class WebhookSalida(BaseModel):
 class EntregaSalida(BaseModel):
     id: int
     comprobante_id: int
-    evento: str = Field(description="Estado que disparó el aviso")
+    evento: str = Field(description="Lo que disparó el aviso")
     estado_http: int | None = Field(
         description="Código HTTP que devolvió su servidor (null si no se pudo conectar)"
     )
-    error: str = Field(description="Vacío si la entrega fue bien; si no, el motivo")
+    error: str = Field(
+        description="Vacío si la entrega fue bien o aún no se envía; si no, el motivo"
+    )
     intentos: int = Field(description="Envíos hechos (máximo 5)")
     proximo_intento: dt.datetime | None = Field(
         description="Cuándo volverá a intentarlo el worker (null: entregada o agotados los intentos)"

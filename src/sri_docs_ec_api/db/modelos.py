@@ -82,17 +82,19 @@ class Emisor(Base):
 
 
 class Secuencial(Base):
-    """Último secuencial usado por (emisor, tipo, establecimiento, punto de emisión)."""
+    """Último secuencial usado por (emisor, ambiente, tipo, establecimiento, punto de emisión)."""
 
     __tablename__ = "secuenciales"
     __table_args__ = (
         UniqueConstraint(
-            "emisor_id", "tipo", "establecimiento", "punto_emision", name="uq_secuencial"
+            "emisor_id", "ambiente", "tipo", "establecimiento", "punto_emision",
+            name="uq_secuencial",
         ),
-    )
+    )  # fmt: skip
 
     id: Mapped[int] = mapped_column(primary_key=True)
     emisor_id: Mapped[int] = mapped_column(ForeignKey("emisores.id"), index=True)
+    ambiente: Mapped[str] = mapped_column(String(1))
     tipo: Mapped[str] = mapped_column(String(2))
     establecimiento: Mapped[str] = mapped_column(String(3))
     punto_emision: Mapped[str] = mapped_column(String(3))
@@ -105,14 +107,20 @@ class Comprobante(Base):
     __tablename__ = "comprobantes"
     __table_args__ = (
         UniqueConstraint(
-            "emisor_id", "tipo", "establecimiento", "punto_emision", "secuencial",
+            "emisor_id", "ambiente", "tipo", "establecimiento", "punto_emision", "secuencial",
             name="uq_comprobante_numero",
+        ),
+        # Dos peticiones a la vez con la misma llave: la base solo deja guardar una.
+        UniqueConstraint(
+            "cliente_id", "clave_idempotencia", name="uq_comprobante_idempotencia"
         ),
     )  # fmt: skip
 
     id: Mapped[int] = mapped_column(primary_key=True)
     cliente_id: Mapped[int] = mapped_column(ForeignKey("clientes.id"), index=True)
     emisor_id: Mapped[int] = mapped_column(ForeignKey("emisores.id"), index=True)
+    # El del SRI con el que nació: va dentro de la clave. El del emisor puede cambiar después.
+    ambiente: Mapped[str] = mapped_column(String(1))
     tipo: Mapped[str] = mapped_column(String(2), index=True)
     establecimiento: Mapped[str] = mapped_column(String(3))
     punto_emision: Mapped[str] = mapped_column(String(3))
@@ -134,13 +142,34 @@ class Comprobante(Base):
     mensajes: Mapped[list] = mapped_column(JSON, default=list)
     ultimo_error: Mapped[str] = mapped_column(Text, default="")
     intentos_envio: Mapped[int] = mapped_column(Integer, default=0)
-    # Cuándo puede el worker volver a intentarlo (None = ahora mismo o nada que hacer).
+    # Cuándo lo recibió el SRI: desde ahí tiene 24 horas para responder.
+    enviado: Mapped[dt.datetime | None] = mapped_column(DateTime, default=None)
+    # Fecha (ISO, como la dio el SRI) del rechazo que se corrigió: mientras procesa el envío nuevo
+    # puede seguir devolviéndolo.
+    rechazo_anterior: Mapped[str | None] = mapped_column(String(40), default=None)
+    # Cuándo le toca al worker (None = no hay nada programado).
     proximo_intento: Mapped[dt.datetime | None] = mapped_column(DateTime, default=None)
+    # Hasta cuándo lo tiene quien lo está enviando; nadie más lo toca mientras tanto.
+    reservado_hasta: Mapped[dt.datetime | None] = mapped_column(DateTime, default=None)
+    # La llave con la que el cliente puede repetir la petición, y la huella de lo que mandó.
+    clave_idempotencia: Mapped[str | None] = mapped_column(String(255), default=None)
+    huella_peticion: Mapped[str | None] = mapped_column(String(64), default=None)
     correo_enviado: Mapped[bool] = mapped_column(Boolean, default=False)
     creado: Mapped[dt.datetime] = mapped_column(DateTime, default=ahora, index=True)
     actualizado: Mapped[dt.datetime] = mapped_column(DateTime, default=ahora, onupdate=ahora)
 
     emisor: Mapped[Emisor] = relationship()
+
+    @property
+    def datos_autorizacion(self) -> dict:
+        """Número y fecha de la autorización. Vacío si no está autorizado: un rechazo también
+        trae fecha."""
+        return (self.autorizacion or {}) if self.estado == "AUTORIZADO" else {}
+
+    @property
+    def sin_respuesta(self) -> bool:
+        """El SRI lo recibió, pasaron sus 24 horas y no contestó: ya no se le pregunta."""
+        return self.estado == "ENVIADO" and self.proximo_intento is None
 
 
 class Webhook(Base):
@@ -151,7 +180,9 @@ class Webhook(Base):
     url: Mapped[str] = mapped_column(String(500))
     secreto: Mapped[str] = mapped_column(Text)  # cifrado (Fernet), como el .p12
     # Estados que disparan la notificación, separados por espacio.
-    eventos: Mapped[str] = mapped_column(String(200), default="AUTORIZADO NO_AUTORIZADO DEVUELTO")
+    eventos: Mapped[str] = mapped_column(
+        String(200), default="AUTORIZADO NO_AUTORIZADO DEVUELTO SIN_RESPUESTA"
+    )
     activo: Mapped[bool] = mapped_column(Boolean, default=True)
     creado: Mapped[dt.datetime] = mapped_column(DateTime, default=ahora)
 
@@ -171,7 +202,8 @@ class EntregaWebhook(Base):
     evento: Mapped[str] = mapped_column(String(20))
     estado_http: Mapped[int | None] = mapped_column(Integer, default=None)
     error: Mapped[str] = mapped_column(Text, default="")
-    # Reintentos del worker cuando el servidor del cliente no respondió 2xx.
-    intentos: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # Envíos hechos: 0 si solo está anotada.
+    intentos: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Cuándo toca enviarla. Quien la envía la aplaza antes de salir a la red, y así la reserva.
     proximo_intento: Mapped[dt.datetime | None] = mapped_column(DateTime, default=None, index=True)
     creado: Mapped[dt.datetime] = mapped_column(DateTime, default=ahora)

@@ -1,5 +1,7 @@
 """Emisores: datos, certificado cifrado, logo, correo y secuenciales."""
 
+import pytest
+
 from sri_docs_ec_api.db import Emisor
 
 from .conftest import CLAVE_P12, RUC
@@ -58,6 +60,74 @@ def test_certificado(app, http, token, datos_emisor, p12_prueba):
         fila = sesion.query(Emisor).one()
         assert fila.p12 != p12_prueba.read_bytes() and fila.p12.startswith(b"gAAAA")
         assert CLAVE_P12 not in (fila.p12_clave or "")
+
+
+def test_certificado_vencido(
+    app, http, token, emisor_registrado, factura_json, p12_vencido, cambiar
+):
+    with open(p12_vencido, "rb") as f:
+        r = http.put(
+            f"/v1/emisores/{RUC}/certificado",
+            files={"archivo": ("firma.p12", f)},
+            data={"clave": CLAVE_P12},
+            headers=token,
+        )
+    assert r.status_code == 422 and "no sirve hoy" in r.json()["detail"]
+
+    # El que se subió vigente vence solo: al emitir se dice, y no se gasta el número.
+    cambiar(
+        Emisor,
+        p12=app.state.cifrador.cifrar(p12_vencido.read_bytes()),
+        certificado={
+            "titular": "X",
+            "valido_desde": "2025-01-01T00:00:00+00:00",
+            "valido_hasta": "2026-01-01T00:00:00+00:00",
+            "vigente": True,
+            "dias_para_vencer": 200,
+        },
+    )
+    r = http.post("/v1/comprobantes", json=factura_json, headers=token)
+    assert r.status_code == 409 and "no está vigente" in r.json()["detail"]
+    assert http.get(f"/v1/emisores/{RUC}/secuenciales", headers=token).json() == []
+    # La vigencia es la de hoy, no la del día en que se subió.
+    for resumen in (
+        http.get(f"/v1/emisores/{RUC}/certificado", headers=token).json()["resumen"],
+        http.get(f"/v1/emisores/{RUC}", headers=token).json()["certificado"]["resumen"],
+    ):
+        assert resumen["vigente"] is False and resumen["dias_para_vencer"] < 0
+
+
+def test_pruebas_y_produccion_llevan_cada_una_su_numeracion(
+    http, token, emisor_registrado, factura_json, datos_emisor
+):
+    def emitir() -> str:
+        r = http.post("/v1/comprobantes", json={**factura_json, "esperar": False}, headers=token)
+        assert r.status_code == 201, r.text
+        return r.json()["numero"][-1], r.json()["ambiente"]
+
+    assert [emitir(), emitir()] == [("1", "pruebas"), ("2", "pruebas")]
+    http.post("/v1/emisores", json={**datos_emisor, "ambiente": "produccion"}, headers=token)
+    assert emitir() == ("1", "produccion")
+    contadores = http.get(f"/v1/emisores/{RUC}/secuenciales", headers=token).json()
+    assert [(c["ambiente"], c["ultimo"]) for c in contadores] == [("pruebas", 2), ("produccion", 1)]
+    lista = http.get("/v1/comprobantes", headers=token, params={"ambiente": "pruebas"}).json()
+    assert lista["total"] == 2
+
+
+@pytest.mark.parametrize(
+    "cambio, dice",
+    [
+        ({"host": "localhost"}, "red interna"),
+        ({"host": "10.0.0.5"}, "red interna"),
+        ({"puerto": 0}, "greater than"),
+        ({"plantilla_asunto": "{numero} de {nadie}"}, "nadie"),
+        ({"plantilla_cuerpo": "Total {total"}, "llave"),
+    ],
+)
+def test_el_correo_se_revisa_al_guardarlo(http, token, emisor_registrado, cambio, dice):
+    bueno = {"transporte": "smtp", "remitente": "yo@empresa.com", "host": "smtp.x.com"}
+    r = http.put(f"/v1/emisores/{RUC}/correo", json={**bueno, **cambio}, headers=token)
+    assert r.status_code == 422 and dice in r.text
 
 
 def test_sin_clave_maestra(config, token, datos_emisor, p12_prueba):

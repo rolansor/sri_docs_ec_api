@@ -6,8 +6,8 @@ Documentación interactiva en ``/docs`` (Swagger) y ``/redoc``; esquema en ``/op
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -23,8 +23,10 @@ from . import __version__
 from .auth import Cifrador, Limitador
 from .config import Config, ErrorConfiguracion
 from .db import crear_engine, fabrica_sesiones, preparar_bd, url_segura
+from .redes import enviar_http
 from .routers import ROUTERS
 from .servicios import ErrorServicio
+from .servicios.webhooks import EnviarHTTP
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +76,7 @@ ETIQUETAS = [
     {"name": "salud", "description": "¿Está funcionando el servicio? (y, si se pide, ¿responde el SRI?)"},
     {"name": "autenticación", "description": "Obtener la llave temporal (token) con el usuario y la clave de la API."},
     {"name": "emisores", "description": "Las empresas o personas que emiten comprobantes: datos del RUC, certificado de firma, logo y correo de envío."},
-    {"name": "comprobantes", "description": "Emitir facturas y demás documentos, ver su estado, descargar el XML y el PDF, enviarlos por correo, reintentar."},
+    {"name": "comprobantes", "description": "Emitir facturas y demás documentos, ver su estado, descargar el XML y el PDF, enviarlos por correo, y corregir y reenviar un rechazado."},
     {"name": "webhooks", "description": "Avisos automáticos a su sistema cuando un comprobante cambia de estado (por ejemplo, cuando el SRI lo autoriza)."},
     {"name": "lectura (público)", "description": "Suba cualquier XML de comprobante electrónico y obténgalo en limpio (JSON) o como PDF (RIDE)."},
     {"name": "utilidades (público)", "description": "Validar cédula/RUC, descomponer una clave de acceso, consultar un RUC en el SRI y ver las tablas oficiales."},
@@ -100,10 +102,7 @@ def _pagina_docs(app: FastAPI) -> HTMLResponse:
     return HTMLResponse(html)
 
 
-def crear_app(
-    config: Config | None = None,
-    enviar_webhook: Callable[..., int] | None = None,
-) -> FastAPI:
+def crear_app(config: Config | None = None, enviar_webhook: EnviarHTTP | None = None) -> FastAPI:
     config = (config or Config.desde_entorno()).preparar()
 
     @asynccontextmanager
@@ -134,9 +133,12 @@ def crear_app(
     app.state.sesiones = fabrica_sesiones(app.state.engine)
     app.state.cifrador = Cifrador(config.master_key)
     app.state.limitador = Limitador(config.limite_publico_por_minuto)
-    app.state.enviar_webhook = enviar_webhook
+    app.state.limitador_fallos = Limitador(config.limite_fallos_por_minuto)
+    app.state.enviar_webhook = enviar_webhook or partial(
+        enviar_http, permitidos=config.destinos_internos
+    )
     # Transporte "memoria" compartido: lo que se "envía" queda aquí (pruebas y simulación).
-    app.state.correo_memoria = TransporteMemoria()
+    app.state.correo_memoria = TransporteMemoria(maximo=100)
     # Consulta de RUC en SRI en Línea con caché de proceso (las pruebas la sustituyen).
     app.state.consulta_ruc = ConsultaRUC(timeout=config.timeout_sri)
 

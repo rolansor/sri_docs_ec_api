@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sri_docs_ec.sri.soap import TIMEOUT_CONEXION
+
 logger = logging.getLogger(__name__)
 
 PREFIJO = "SRI_DOCS_EC_"
@@ -52,6 +54,10 @@ class Config:
     # Peticiones por minuto en los endpoints públicos (lectura, utilidades, catálogos): por IP,
     # o por cliente si la petición trae credenciales.
     limite_publico_por_minuto: int = 60
+    # Intentos con credenciales malas por minuto y por IP. Cada uno gasta 0,3 s de procesador.
+    limite_fallos_por_minuto: int = 10
+    # Servidores de la red interna a los que sí se puede enviar correo o webhooks.
+    destinos_internos: tuple[str, ...] = ()
     # Consultas de autorización que hace la API en línea antes de dejar el resto al worker.
     reintentos_autorizacion: int = 3
     intervalo_autorizacion: float = 1.0
@@ -64,6 +70,17 @@ class Config:
     # Segundos entre pasadas del worker y tope del backoff cuando el SRI no responde.
     worker_intervalo: float = 10.0
     worker_backoff_maximo: float = 3600.0
+
+    @property
+    def reserva(self) -> float:
+        """Segundos que un comprobante queda reservado para quien lo está enviando al SRI.
+
+        Más de lo que puede tardar en el peor caso (un envío y todas las consultas agotando la
+        espera), para que nadie más lo tome; y si quien lo tenía muere, al vencer se libera.
+        """
+        llamada = TIMEOUT_CONEXION + self.timeout_sri
+        consultas = self.reintentos_autorizacion * (llamada + self.intervalo_autorizacion)
+        return llamada + consultas + 60
 
     @classmethod
     def desde_entorno(cls, entorno: Mapping[str, str] | None = None) -> Config:
@@ -82,7 +99,9 @@ class Config:
                     f"{PREFIJO}{nombre} debe ser un número; vale {crudo!r}"
                 ) from None
 
-        cors = [o.strip() for o in leer("CORS_ORIGENES", "").split(",") if o.strip()]
+        def lista(nombre: str) -> list[str]:
+            return [v.strip() for v in leer(nombre, "").split(",") if v.strip()]
+
         return cls(
             database_url=leer("DATABASE_URL", cls.database_url),
             master_key=leer("MASTER_KEY", "") or None,
@@ -92,10 +111,14 @@ class Config:
             limite_publico_por_minuto=numero(
                 "LIMITE_PUBLICO_POR_MINUTO", cls.limite_publico_por_minuto
             ),
+            limite_fallos_por_minuto=numero(
+                "LIMITE_FALLOS_POR_MINUTO", cls.limite_fallos_por_minuto
+            ),
+            destinos_internos=tuple(d.lower() for d in lista("DESTINOS_INTERNOS")),
             reintentos_autorizacion=numero("REINTENTOS_AUTORIZACION", cls.reintentos_autorizacion),
             intervalo_autorizacion=numero("INTERVALO_AUTORIZACION", cls.intervalo_autorizacion),
             timeout_sri=numero("TIMEOUT_SRI", cls.timeout_sri),
-            cors_origenes=cors,
+            cors_origenes=lista("CORS_ORIGENES"),
             web_dir=leer("WEB_DIR", ""),
             worker_intervalo=numero("WORKER_INTERVALO", cls.worker_intervalo),
             worker_backoff_maximo=numero("WORKER_BACKOFF_MAXIMO", cls.worker_backoff_maximo),
