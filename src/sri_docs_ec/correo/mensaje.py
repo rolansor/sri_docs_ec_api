@@ -1,21 +1,24 @@
 """Construcción del correo: asunto y cuerpo por plantilla, XML y PDF adjuntos.
 
-Las plantillas usan ``str.format`` con estos campos: ``{tipo}``, ``{numero}``,
+Las plantillas son texto con estos campos entre llaves: ``{tipo}``, ``{numero}``,
 ``{empresa}``, ``{ruc}``, ``{receptor}``, ``{fecha}``, ``{total}``,
-``{autorizacion}`` y ``{clave_acceso}``.
+``{autorizacion}`` y ``{clave_acceso}``. Una llave de verdad se escribe doble.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
+from string import Formatter
 from typing import Any
 
 from sri_docs_ec.catalogos.comprobantes import TipoComprobante
 from sri_docs_ec.modelos import Autorizacion, Comprobante
 from sri_docs_ec.ride.base import TITULOS, fmt_fecha, fmt_monto
+
+from .destinatarios import ErrorCorreo
 
 ASUNTO_DEFECTO = "{tipo} {numero} - {empresa}"
 CUERPO_DEFECTO = (
@@ -37,13 +40,56 @@ CUERPO_DEFECTO = (
 )
 
 
+CAMPOS_PLANTILLA = (
+    "tipo", "numero", "empresa", "ruc", "receptor", "fecha", "total", "autorizacion", "clave_acceso",
+)  # fmt: skip
+
+
+class ErrorPlantilla(ErrorCorreo):
+    """La plantilla no se puede rellenar: pide un campo que no existe o le falta una llave."""
+
+
+def _rellenar(texto: str, datos: Mapping[str, str]) -> str:
+    """``texto`` con cada ``{campo}`` puesto.
+
+    No usa ``str.format``: la plantilla puede venir de fuera, y con ``{total:>999999999}`` pediría
+    un gigabyte de memoria. Aquí un campo es su nombre y nada más.
+    """
+    try:
+        trozos = list(Formatter().parse(texto))
+    except ValueError:
+        raise ErrorPlantilla(
+            "La plantilla tiene una llave sin su pareja; una llave de verdad se escribe doble."
+        ) from None
+    partes = []
+    for literal, campo, formato, conversion in trozos:
+        partes.append(literal)
+        if campo is None:
+            continue
+        if campo not in datos or formato or conversion:
+            escrito = (
+                campo
+                + (f"!{conversion}" if conversion else "")
+                + (f":{formato}" if formato else "")
+            )
+            validos = ", ".join(f"{{{c}}}" for c in datos)
+            raise ErrorPlantilla(f"La plantilla pide {{{escrito}}}, que no existe. Hay: {validos}.")
+        partes.append(datos[campo])
+    return "".join(partes)
+
+
 @dataclass(frozen=True)
 class Plantilla:
     asunto: str = ASUNTO_DEFECTO
     cuerpo: str = CUERPO_DEFECTO
 
-    def renderizar(self, datos: dict[str, str]) -> tuple[str, str]:
-        return self.asunto.format(**datos).strip(), self.cuerpo.format(**datos)
+    def renderizar(self, datos: Mapping[str, str]) -> tuple[str, str]:
+        """Asunto (en una sola línea) y cuerpo, o :class:`ErrorPlantilla`."""
+        return " ".join(_rellenar(self.asunto, datos).split()), _rellenar(self.cuerpo, datos)
+
+    def comprobar(self, extra: Iterable[str] = ()) -> None:
+        """Lanza :class:`ErrorPlantilla` si no se podría rellenar. Para revisarla al guardarla."""
+        self.renderizar(dict.fromkeys((*CAMPOS_PLANTILLA, *extra), ""))
 
 
 PLANTILLA_DEFECTO = Plantilla()

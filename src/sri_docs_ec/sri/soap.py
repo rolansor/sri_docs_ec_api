@@ -83,53 +83,64 @@ class TransporteSRI(Transport):
 
 
 class ClienteSOAP:
-    """Un cliente zeep por WSDL, con historial de sobres y conversión de errores."""
+    """Un servicio del SRI, con historial de sobres y conversión de errores.
+
+    Se comparte entre hilos y las llamadas no hacen cola: un cliente zeep atiende una a la vez,
+    así que cada llamada toma uno libre, o crea otro, y al terminar lo deja para la siguiente.
+    """
 
     def __init__(self, wsdl_url: str, timeout: int = TIMEOUT_RESPUESTA):
         self.wsdl_url = wsdl_url
-        self.historial = HistoryPlugin(maxlen=1)
-        # El cliente se comparte entre hilos (rutas de la API y worker): una llamada a la
-        # vez, y los sobres de cada llamada se guardan por hilo para que la bitácora de un
-        # envío no se lleve los sobres de otro.
-        self._lock = threading.Lock()
+        self.timeout = timeout
+        # Los sobres de cada llamada se guardan por hilo, para que la bitácora de un envío no se
+        # lleve los de otro.
         self._local = threading.local()
-        transporte = TransporteSRI(timeout=timeout, operation_timeout=timeout, session=Session())
-        origen = wsdl_local(wsdl_url)
+        self._libres = [self._nuevo()]
+
+    def _nuevo(self) -> tuple[Client, HistoryPlugin]:
+        historial = HistoryPlugin(maxlen=1)
+        transporte = TransporteSRI(
+            timeout=self.timeout, operation_timeout=self.timeout, session=Session()
+        )
+        origen = str(wsdl_local(self.wsdl_url) or self.wsdl_url)
         try:
-            self.cliente = Client(
-                str(origen) if origen else wsdl_url, transport=transporte, plugins=[self.historial]
-            )
+            return Client(origen, transport=transporte, plugins=[historial]), historial
         except (RequestException, XMLSyntaxError, OSError) as e:
             raise SRINoDisponible(
-                f"No se pudo cargar WSDL desde {wsdl_url}: {type(e).__name__}: {e}"
+                f"No se pudo cargar WSDL desde {self.wsdl_url}: {type(e).__name__}: {e}"
             ) from None
 
     def llamar(self, operacion: str, **kwargs: Any) -> tuple[Any, int]:
         """Invoca una operación SOAP. Devuelve ``(resultado, duracion_ms)``."""
+        try:
+            cliente, historial = self._libres.pop()  # sacar y poner en una lista es atómico
+        except IndexError:  # todos ocupados
+            cliente, historial = self._nuevo()
         inicio = time.monotonic()
-        with self._lock:
-            try:
-                resultado = getattr(self.cliente.service, operacion)(**kwargs)
-            except Fault as e:
-                raise SRIRespuestaInvalida(f"Fault SOAP: {e}") from None
-            except TransportError as e:
-                raise SRINoDisponible(f"Error de transporte SRI: {e}") from None
-            except RequestException as e:
-                raise SRINoDisponible(f"Error de red SRI: {type(e).__name__}: {e}") from None
-            except ErrorZeep as e:
-                # El SRI respondió algo que no es SOAP (HTML de mantenimiento con HTTP 200,
-                # cuerpo vacío, XML truncado): respuesta inválida, no error del programa.
-                raise SRIRespuestaInvalida(
-                    f"Respuesta no válida del SRI: {type(e).__name__}: {e}"
-                ) from None
-            finally:
-                self._local.enviado = self._envelope(self._historial("last_sent"))
-                self._local.recibido = self._envelope(self._historial("last_received"))
+        try:
+            resultado = getattr(cliente.service, operacion)(**kwargs)
+        except Fault as e:
+            raise SRIRespuestaInvalida(f"Fault SOAP: {e}") from None
+        except TransportError as e:
+            raise SRINoDisponible(f"Error de transporte SRI: {e}") from None
+        except RequestException as e:
+            raise SRINoDisponible(f"Error de red SRI: {type(e).__name__}: {e}") from None
+        except ErrorZeep as e:
+            # El SRI respondió algo que no es SOAP (HTML de mantenimiento con HTTP 200,
+            # cuerpo vacío, XML truncado): respuesta inválida, no error del programa.
+            raise SRIRespuestaInvalida(
+                f"Respuesta no válida del SRI: {type(e).__name__}: {e}"
+            ) from None
+        finally:
+            self._local.enviado = self._envelope(self._ultimo(historial, "last_sent"))
+            self._local.recibido = self._envelope(self._ultimo(historial, "last_received"))
+            self._libres.append((cliente, historial))
         return resultado, int((time.monotonic() - inicio) * 1000)
 
-    def _historial(self, nombre: str) -> Any:
+    @staticmethod
+    def _ultimo(historial: HistoryPlugin, nombre: str) -> Any:
         try:
-            return getattr(self.historial, nombre)
+            return getattr(historial, nombre)
         except (IndexError, AttributeError):  # sin llamadas aún (zeep indexa un deque vacío)
             return None
 

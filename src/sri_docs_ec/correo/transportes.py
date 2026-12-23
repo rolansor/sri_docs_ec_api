@@ -9,9 +9,11 @@ from __future__ import annotations
 import base64
 import json
 import smtplib
+import socket
 import ssl
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 from email.utils import getaddresses
@@ -38,9 +40,30 @@ def _direcciones(mensaje: EmailMessage, cabecera: str) -> list[dict[str, str]]:
     ]
 
 
+#: Abre la conexión con ``(servidor, puerto, segundos de espera)``.
+Conectar = Callable[[str, int, float], socket.socket]
+
+
+def _que_conecte_con(conectar: Conectar) -> tuple[type[smtplib.SMTP], type[smtplib.SMTP_SSL]]:
+    """``smtplib.SMTP`` y ``SMTP_SSL``, pero la conexión la abre ``conectar``."""
+
+    class SMTP(smtplib.SMTP):
+        def _get_socket(self, host, port, timeout):
+            return conectar(host, port, timeout)
+
+    class SMTPSSL(smtplib.SMTP_SSL, SMTP):  # cifra lo que abre la de arriba
+        pass
+
+    return SMTP, SMTPSSL
+
+
 @dataclass
 class TransporteSMTP:
-    """SMTP clásico. ``seguridad``: ``starttls`` (587, por defecto), ``ssl`` (465) o ``ninguna``."""
+    """SMTP clásico. ``seguridad``: ``starttls`` (587, por defecto), ``ssl`` (465) o ``ninguna``.
+
+    ``conectar`` es para quien tenga que decidir a qué direcciones se puede ir, como un servicio
+    en el que el servidor de correo lo elige otro. Sin él, se conecta a la que diga el nombre.
+    """
 
     host: str
     puerto: int = 587
@@ -48,25 +71,27 @@ class TransporteSMTP:
     clave: str | None = None
     seguridad: Literal["starttls", "ssl", "ninguna"] = "starttls"
     timeout: float = 30.0
+    conectar: Conectar | None = None
+
+    def _servidor(self) -> smtplib.SMTP:
+        simple, con_ssl = smtplib.SMTP, smtplib.SMTP_SSL
+        if self.conectar is not None:
+            simple, con_ssl = _que_conecte_con(self.conectar)
+        if self.seguridad == "ssl":
+            contexto = ssl.create_default_context()
+            return con_ssl(self.host, self.puerto, timeout=self.timeout, context=contexto)
+        return simple(self.host, self.puerto, timeout=self.timeout)
 
     def enviar(self, mensaje: EmailMessage) -> None:
         try:
-            if self.seguridad == "ssl":
-                servidor = smtplib.SMTP_SSL(
-                    self.host,
-                    self.puerto,
-                    timeout=self.timeout,
-                    context=ssl.create_default_context(),
-                )
-            else:
-                servidor = smtplib.SMTP(self.host, self.puerto, timeout=self.timeout)
-            with servidor:
+            with self._servidor() as servidor:
                 if self.seguridad == "starttls":
                     servidor.starttls(context=ssl.create_default_context())
                 if self.usuario:
                     servidor.login(self.usuario, self.clave or "")
                 servidor.send_message(mensaje)
-        except (smtplib.SMTPException, OSError) as e:
+        # ValueError: el servidor, el usuario o la clave llevan algo que SMTP no admite.
+        except (smtplib.SMTPException, OSError, ValueError) as e:
             raise ErrorCorreo(f"SMTP {self.host}:{self.puerto}: {type(e).__name__}: {e}") from e
 
 
@@ -132,12 +157,18 @@ class TransporteBrevo:
 
 @dataclass
 class TransporteMemoria:
-    """Guarda los mensajes en lugar de enviarlos (pruebas y modo simulación)."""
+    """Guarda los mensajes en lugar de enviarlos (pruebas y modo simulación).
+
+    Con ``maximo`` recuerda solo los últimos: un servicio que lo tenga abierto no crece sin fin.
+    """
 
     enviados: list[EmailMessage] = field(default_factory=list)
     fallar_con: str | None = None
+    maximo: int | None = None
 
     def enviar(self, mensaje: EmailMessage) -> None:
         if self.fallar_con:
             raise ErrorCorreo(self.fallar_con)
         self.enviados.append(mensaje)
+        if self.maximo is not None and len(self.enviados) > self.maximo:
+            del self.enviados[: len(self.enviados) - self.maximo]

@@ -12,6 +12,8 @@ Jerarquía::
 
 from __future__ import annotations
 
+import datetime as dt
+
 from sri_docs_ec.modelos import MensajeSRI
 
 # Devoluciones del SRI que NO son un rechazo: el comprobante YA está en el SRI.
@@ -53,7 +55,16 @@ class SRIDevolvio(ErrorSRI):
 
 
 class SRINoAutorizado(ErrorSRI):
-    """Autorización: el SRI no autorizó el comprobante."""
+    """Autorización: el SRI no autorizó el comprobante. ``fecha`` es la de ese rechazo."""
+
+    def __init__(
+        self,
+        mensaje: str,
+        mensajes_sri: list[MensajeSRI] | None = None,
+        fecha: dt.datetime | None = None,
+    ):
+        super().__init__(mensaje, mensajes_sri)
+        self.fecha = fecha
 
 
 class SRINoDisponible(ErrorSRI):

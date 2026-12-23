@@ -24,8 +24,8 @@ Reglas (probadas en producción):
 - Si el SRI contesta 43 (clave registrada) o 70 (en procesamiento) en la
   recepción, el comprobante pasa a ENVIADO: ya está en el SRI y lo que
   corresponde es consultar, nunca rehacer la clave.
-- Un DEVUELTO se puede reintentar con ``reiniciar``: vuelve a BORRADOR con una
-  clave nueva (el SRI no acepta dos envíos distintos con la misma clave).
+- Un rechazado (DEVUELTO o NO_AUTORIZADO) se corrige y se reenvía con ``reiniciar``:
+  con el mismo número y la misma clave, como pide la ficha técnica (2.34, sección 5.10).
 - La librería no persiste nada: :class:`Proceso` es serializable
   (``model_dump``) para que la API o el integrador lo guarden.
 """
@@ -60,6 +60,7 @@ from sri_docs_ec.sri import (
     describir_mensajes,
     enviar_recepcion,
 )
+from sri_docs_ec.sri.excepciones import CODIGO_CLAVE_REGISTRADA
 from sri_docs_ec.validaciones.clave_acceso import descomponer_clave_acceso
 from sri_docs_ec.xml import ErrorXSD, generar_xml, validar_xsd
 
@@ -84,6 +85,10 @@ class Proceso(BaseModel):
     xml_generado: bytes | None = None
     xml_firmado: bytes | None = None
     autorizacion: Autorizacion | None = None
+    # Los dos los pone ``reiniciar``: el código numérico, para volver a la misma clave de acceso; y
+    # la fecha del rechazo que se corrigió, para no tomarlo por la respuesta al envío nuevo.
+    codigo_numerico: str | None = None
+    rechazo_anterior: dt.datetime | None = None
     mensajes_sri: list[MensajeSRI] = Field(default_factory=list)
     ultimo_error: str = ""
     intentos_envio: int = 0
@@ -138,6 +143,8 @@ DEVOLUCION_CONFIRMADA = "El SRI no tiene registrado este comprobante: la devoluc
 class Pipeline:
     """Ejecuta los pasos del ciclo sobre un :class:`Proceso` con un firmador y un ambiente.
 
+    Sin firmador (``None``) solo sigue con lo que ya está firmado: enviarlo y consultarlo.
+
     ``on_estado`` se llama en cada cambio de estado y ``on_envio`` con la bitácora de
     cada llamada SOAP (``RegistroEnvio``). ``reintentos_autorizacion`` e
     ``intervalo_autorizacion`` gobiernan el polling de ``autorizar``; ``dormir``
@@ -147,7 +154,7 @@ class Pipeline:
 
     def __init__(
         self,
-        firmador: Firmador,
+        firmador: Firmador | None,
         ambiente: Ambiente | str = Ambiente.PRUEBAS,
         on_envio: Callable[[RegistroEnvio], None] | None = None,
         on_estado: OnEstado | None = None,
@@ -204,7 +211,7 @@ class Pipeline:
         doc = proceso.comprobante
         doc.ambiente = self.ambiente
         if not doc.clave_acceso:
-            doc.generar_clave_acceso(codigo_numerico)
+            doc.generar_clave_acceso(codigo_numerico or proceso.codigo_numerico)
         proceso.clave_acceso = doc.clave_acceso
         self._comprobar_ambiente(proceso)
         try:
@@ -224,6 +231,8 @@ class Pipeline:
             proceso = self.generar(proceso)
         if proceso.estado is not Estado.GENERADO:
             return proceso
+        if self.firmador is None:
+            raise ValueError("Falta el firmador: este comprobante todavía no está firmado.")
         try:
             proceso.xml_firmado = self.firmador.firmar(proceso.xml_generado)
         except ValueError as e:
@@ -283,6 +292,12 @@ class Pipeline:
         extra: dict[str, Any] = {}
         if self.dormir is not None:
             extra["dormir"] = self.dormir
+        # Un 43 al primer envío de un corregido dice que el SRI no lo aceptó: vale lo que ya había
+        # dicho. En un reintento es por el envío anterior, que sí le llegó: mientras lo procesa puede
+        # seguir devolviendo el rechazo de antes.
+        registrada = any(m.identificador == CODIGO_CLAVE_REGISTRADA for m in proceso.mensajes_sri)
+        if not (registrada and proceso.intentos_envio <= 1):
+            extra["rechazo_anterior"] = proceso.rechazo_anterior
         try:
             autorizacion = consultar_autorizacion(
                 proceso.clave_acceso,
@@ -298,6 +313,7 @@ class Pipeline:
             proceso.autorizacion = Autorizacion(
                 estado=EstadoAutorizacion.NO_AUTORIZADO,
                 clave_acceso=proceso.clave_acceso,
+                fecha_autorizacion=e.fecha,
                 mensajes=e.mensajes_sri,
             )
             return self._notificar(
@@ -333,7 +349,15 @@ class Pipeline:
         return self.emitir(proceso)
 
     def reiniciar(self, proceso: Proceso) -> Proceso:
-        """DEVUELTO / NO_AUTORIZADO -> BORRADOR con clave de acceso nueva."""
+        """Un rechazado vuelve a BORRADOR, para corregirlo y enviarlo otra vez.
+
+        El SRI pide el mismo número y la misma clave de acceso (ficha técnica 2.34, sección 5.10 y
+        sección 11, nota 1). Se conserva el código numérico, así que la clave solo cambia si al
+        corregir cambia un dato que va dentro de ella: la fecha, el ambiente o el número.
+
+        Uno que se envió y quedó sin respuesta no se reinicia: puede que el SRI ya lo tenga, y
+        entonces autorizaría lo de antes y no lo corregido.
+        """
         if proceso.estado not in (
             Estado.DEVUELTO,
             Estado.NO_AUTORIZADO,
@@ -342,10 +366,21 @@ class Pipeline:
             Estado.FIRMADO,
         ):
             raise ValueError(f"No se puede reiniciar un comprobante en estado {proceso.estado}")
+        if proceso.estado is Estado.FIRMADO and proceso.intentos_envio:
+            raise ValueError(
+                "El comprobante se envió y el SRI no respondió: puede que ya lo tenga. "
+                "Reinténtelo hasta saberlo; solo un rechazado se corrige."
+            )
+        if proceso.clave_acceso:
+            clave = descomponer_clave_acceso(proceso.clave_acceso)
+            proceso.codigo_numerico = clave.codigo_numerico
+        if proceso.autorizacion is not None:
+            proceso.rechazo_anterior = proceso.autorizacion.fecha_autorizacion
         proceso.comprobante.clave_acceso = None
         proceso.clave_acceso = None
         proceso.xml_generado = None
         proceso.xml_firmado = None
         proceso.autorizacion = None
         proceso.mensajes_sri = []
+        proceso.intentos_envio = 0
         return self._notificar(proceso._ir_a(Estado.BORRADOR))

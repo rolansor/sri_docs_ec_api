@@ -1,11 +1,11 @@
 """Traducción de los errores del ciclo SRI a algo que el integrador entienda.
 
 Quien emite necesita saber una cosa: si el problema es del SRI (esperar), de
-la configuración (arreglarla) o del comprobante (corregirlo y reemitir). El
+la configuración (arreglarla) o del comprobante (corregirlo y reenviarlo). El
 texto técnico se conserva siempre como ``detalle``.
 
 ``clasificar_error(texto)`` devuelve un :class:`ErrorClasificado` con
-``categoria`` en: ``clave_en_proceso``, ``en_proceso``, ``sri_caido``,
+``categoria`` en: ``clave_en_proceso``, ``en_proceso``, ``sin_respuesta``, ``sri_caido``,
 ``configuracion``, ``clave_registrada``, ``rechazo``, ``comprobante`` o
 ``desconocido``. Primero se mira el código del SRI si el texto trae ``[nn]`` (así lo
 escribe :func:`describir_mensajes`); si no, se buscan marcas de texto heredadas de los
@@ -19,6 +19,8 @@ from dataclasses import dataclass
 
 from sri_docs_ec.modelos import MensajeSRI
 
+_REINTENTABLES = ("sri_caido", "en_proceso", "clave_en_proceso", "clave_registrada", "sin_respuesta")  # fmt: skip
+
 
 @dataclass(frozen=True)
 class ErrorClasificado:
@@ -30,7 +32,7 @@ class ErrorClasificado:
     @property
     def reintentable(self) -> bool:
         """True cuando no hay nada que corregir: basta reintentar o esperar."""
-        return self.categoria in ("sri_caido", "en_proceso", "clave_en_proceso", "clave_registrada")
+        return self.categoria in _REINTENTABLES
 
 
 # Códigos de error y de advertencia del SRI, con la descripción de la ficha técnica (2.34,
@@ -85,6 +87,16 @@ _CATEGORIA_POR_CODIGO: dict[str, str] = {
     "42": "configuracion",
     **dict.fromkeys(_RECHAZOS.split(), "rechazo"),
 }
+# Los rechazos que no se arreglan corrigiendo el documento (ficha técnica 2.34, sección 11,
+# nota 1). En los demás vale la ayuda de su categoría: corregir y reenviar con la misma clave.
+_IMPEDIMENTO = (
+    "No es un dato del documento: al emisor le falta algo en el SRI (el RUC o el establecimiento "
+    "activos, o el permiso para emitir). Resuélvalo allí y vuelva a enviar el mismo comprobante."
+)
+_AYUDA_POR_CODIGO: dict[str, str] = {
+    "45": "El SRI ya tiene otro comprobante con ese número. Emítalo con otro secuencial.",
+    **dict.fromkeys("2 10 27 28 37 56 57 63".split(), _IMPEDIMENTO),
+}
 _PATRON_CODIGO = re.compile(r"\[(\d{1,3})\]")
 
 # Cada categoría: (título, ayuda, marcas en minúsculas). Gana la primera que coincida.
@@ -104,6 +116,12 @@ _CATEGORIAS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("clave de acceso en procesamiento", "] 70:"),
     ),
     (
+        "sin_respuesta",
+        "El SRI recibió el comprobante y no respondió en su plazo",
+        "Vuelva a enviarlo tal cual, sin cambiar nada: conserva el número y la clave de acceso.",
+        ("no respondió en 24 horas",),
+    ),
+    (
         "en_proceso",
         "El SRI aún no responde la autorización",
         "El comprobante sigue ENVIADO y no se pierde. Vuelva a consultar en unos minutos.",
@@ -118,7 +136,7 @@ _CATEGORIAS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (
         "rechazo",
         "El SRI rechazó el comprobante",
-        "Corrija el documento y vuelva a emitirlo con una clave de acceso nueva.",
+        "Corrija el documento y vuelva a enviarlo con el mismo número y la misma clave de acceso.",
         ("devuelta", "devuelto", "no autorizado", "error en el campo", "identificacion del comprador",
          "firma invalida", "firma inválida", "error estructura", "no cumple estructura",
          "estructura del comprobante", "documento invalido", "error en diferencias",
@@ -159,6 +177,7 @@ def clasificar_error(texto: str | Exception | None) -> ErrorClasificado:
         categoria = _CATEGORIA_POR_CODIGO.get(codigo)
         if categoria:
             _, titulo, ayuda, _ = _POR_NOMBRE[categoria]
+            ayuda = _AYUDA_POR_CODIGO.get(codigo, ayuda)
             return ErrorClasificado(categoria, titulo, ayuda, detalle)
     plano = detalle.lower()
     for categoria, titulo, ayuda, marcas in _CATEGORIAS:

@@ -17,7 +17,9 @@ from .destinatarios import CorreoNoEnviable, ErrorCorreo, comprobar_destinatario
 from .envio import EnvioCorreo, enviar_comprobante
 from .mensaje import (
     ASUNTO_DEFECTO,
+    CAMPOS_PLANTILLA,
     CUERPO_DEFECTO,
+    ErrorPlantilla,
     Plantilla,
     construir_mensaje,
     datos_plantilla,
@@ -27,10 +29,12 @@ from .transportes import Transporte, TransporteBrevo, TransporteMemoria, Transpo
 
 __all__ = [
     "ASUNTO_DEFECTO",
+    "CAMPOS_PLANTILLA",
     "CUERPO_DEFECTO",
     "CorreoNoEnviable",
     "EnvioCorreo",
     "ErrorCorreo",
+    "ErrorPlantilla",
     "Plantilla",
     "Transporte",
     "TransporteBrevo",
